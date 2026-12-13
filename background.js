@@ -1,35 +1,71 @@
-const APPS_SCRIPT_URL =
-  "https://script.google.com/macros/s/AKfycbxKFtC09W96uXfW4khGKV501QjH-WCDiCmH6Fjw852ijK5-6xibRvvaei05yXJ_q47I/exec";
-const SHARED_SECRET = "ee09cf302c9d8406f2bbddacc3c2a109983eac41c89a6cefbe581a428e48438b";
+// APPS_SCRIPT_URL, SHARED_SECRET, and DEFAULT_EMAIL come from config.js, which
+// git ignores.
+// A missing config.js stops the service worker from loading, by design.
+importScripts("config.js");
+
+// How many times the email request is sent when it fails in transit.
+const EMAIL_ATTEMPTS = 3;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.action !== "sendBasketEmail") {
-    return false;
+  if (message.action === "sendEmail") {
+    sendEmail(message).then(sendResponse);
+    return true;
   }
 
-  fetch(APPS_SCRIPT_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      secret: SHARED_SECRET,
-      to: message.email,
-      subject: "Tickets in basket",
-      body: "Tickets were added to the basket.",
-    }),
-  })
-    .then(async (response) => {
-      const responseText = await response.text();
-      sendResponse({ ok: response.ok, responseText });
-    })
-    .catch((error) => {
-      console.error("Arsenal extension: Apps Script email request failed", error);
-      sendResponse({ ok: false, error: String(error) });
+  if (message.action === "notify") {
+    chrome.notifications.create({
+      type: "basic",
+      iconUrl: "football.png",
+      title: message.title,
+      message: message.message,
+      requireInteraction: true,
     });
+  }
 
-  return true;
+  return false;
 });
+
+// Posts one email request to the email web app. A failure in transit is sent
+// again with a growing wait; a refusal by the web app is final. The caller
+// always gets the outcome and shows a failure on the ticket page.
+async function sendEmail({ email, subject, body }) {
+  let lastError = "";
+
+  for (let attempt = 0; attempt < EMAIL_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
+    }
+
+    try {
+      const response = await fetch(APPS_SCRIPT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: SHARED_SECRET, to: email, subject, body }),
+      });
+      const responseText = await response.text();
+      if (response.ok) {
+        // A Google Apps Script web app answers 200 even when it refused or
+        // failed, so the outcome is read from the answer itself.
+        const refusal = webAppRefusal(responseText);
+        if (refusal === null) {
+          return { ok: true, responseText };
+        }
+        lastError = `the email web app answered: ${refusal}`;
+        break;
+      }
+
+      lastError = `status ${response.status}: ${responseText.slice(0, 200)}`;
+      if (response.status < 500 && response.status !== 429) {
+        break;
+      }
+    } catch (error) {
+      lastError = String(error);
+    }
+  }
+
+  console.error("Arsenal extension: the email request failed", lastError);
+  return { ok: false, error: lastError };
+}
 
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id) {
@@ -59,11 +95,9 @@ chrome.action.onClicked.addListener(async (tab) => {
 
   const [emailInjection] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
-    func: () => {
-      const input = window.prompt(
-        "Send confirmation email to:",
-        "justinlewis1@hotmail.com",
-      );
+    args: [DEFAULT_EMAIL],
+    func: (defaultEmail) => {
+      const input = window.prompt("Send the session emails to:", defaultEmail);
       if (input === null) {
         return null;
       }
@@ -92,6 +126,21 @@ chrome.action.onClicked.addListener(async (tab) => {
 
   await chrome.scripting.executeScript({
     target: { tabId: tab.id },
-    files: ["steps.js", "content_arsenal.js"],
+    files: ["content_arsenal.js"],
   });
 });
+
+// The reason the email web app gave for not sending, or null when it sent.
+// An answer that is not the app's JSON means the address is not the app.
+function webAppRefusal(responseText) {
+  let answer;
+  try {
+    answer = JSON.parse(responseText);
+  } catch (error) {
+    return `something other than its JSON answer: ${responseText.slice(0, 120)}`;
+  }
+  if (answer?.ok === true) {
+    return null;
+  }
+  return String(answer?.error ?? responseText.slice(0, 120));
+}
