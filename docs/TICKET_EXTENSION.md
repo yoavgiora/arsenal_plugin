@@ -15,8 +15,9 @@ and tells you so that you can check out.
   that it lapses after about 30 minutes; the code does not measure it.
 - **Toolbar icon**: the extension's football icon in the Chrome
   toolbar. Clicking it starts one run.
-- **Run**: everything the extension does after one click of the
-  toolbar icon, until it stops.
+- **Run**: everything the extension does in the ticket page from one
+  start until it stops or the page is reloaded. A click of the
+  toolbar icon starts a run.
 - **Prompts**: the two browser dialogs that open at the start of a
   run. The first asks how many tickets, 1 or 2. The second asks which
   address receives the email.
@@ -55,27 +56,35 @@ and tells you so that you can check out.
 - **Entry**: your admission to the ticketing site through its waiting
   room. It lasts about 30 minutes, after which the site refuses every
   search until you join the waiting room again.
-- **Refusal rest**: the single 60-second wait the search loop takes
-  after the first refused check of a run.
 - **Service worker**: the part of a Chrome extension that runs in the
   background, outside any page. Here it shows the prompts, sends the
-  email request, and raises the desktop notice.
+  email request, raises the desktop notice, plays the rings, and
+  reloads the ticket page.
+- **Session**: everything between your click on the toolbar icon and
+  the end of the search: one run, or two runs with a reload of the
+  ticket page between them. The monitor and the email count over the
+  session.
+- **Reload and restart**: what a session does at its second refused
+  check: the service worker reloads the ticket page, waits 30 seconds,
+  and starts a second run with the ticket count and email address from
+  the prompts. A session does this once.
+- **Refusal rest**: the 60-second wait the search loop takes after the
+  first refused check of each run.
 - **Page flow**: the script the service worker injects into the ticket
   page. It sends every request to the ticketing site.
-- **Banner**: the box the page flow shows in the corner of the ticket
-  page, with the run's state, the monitor, and a Stop button.
-- **Monitor**: the line in the banner that shows how long the run has
-  been active and how many checks the site accepted and refused.
+- **Banner**: the large box the page flow shows at the top of the
+  ticket page, with the run's state, the monitor, and a Stop button.
+- **Monitor**: the line in the banner that shows how long the session
+  has been active and how many checks the site accepted and refused.
 - **Desktop notice**: a notification from Chrome that stays on screen
   until you dismiss it.
-- **Ring**: a short tune the page flow plays when a run ends. The win
-  ring, a quick rising chime, means tickets are in the basket. The
-  ended ring, a slow falling buzz, means the run ended without
-  tickets.
-- **Loud stop**: what happens when a run ends without tickets: the
-  banner turns red and gives the reason, the page flow tries to play
-  the ended ring, and a desktop notice and an email carry the same
-  reason.
+- **Ring**: a short tune the service worker plays when a session
+  ends. The win ring, a quick rising chime, means tickets are in the
+  basket. The ended ring, a slow falling buzz, means the session
+  ended without tickets.
+- **Loud stop**: what happens when a session ends without tickets:
+  the banner turns red and gives the reason, the ended ring plays, and
+  a desktop notice carries the same reason. No email is sent.
 - **Email web app**: a Google Apps Script deployment that sends an
   email, from the Google account that deployed it, when it receives a
   request carrying the shared secret. Its code is in
@@ -175,8 +184,9 @@ open.
   itself sends, it does not get around any check the site makes on its
   visitors, and it never checks out or pays.
 - **R8. Refusals are kept to the minimum.** The pace is one the site
-  does not refuse. The first refused check of a run gets one long
-  rest, and the second ends the run. Answers P8 and P11.
+  does not refuse. A refused check gets one long rest, the next one
+  a reload and restart, and after that reload the second refused
+  check ends the session: at most four refusals. Answers P8 and P11.
 - **R9. Seats that cannot be put in the basket are given back.**
   A lock that the extension cannot use is released at once.
 
@@ -192,7 +202,8 @@ The allowance is not published; it was measured on 2026-12-13 at about
 5 searches a minute. The pace is the pause, set to 13 seconds in
 `content_arsenal.js`, which is about 4.5 checks a minute. Your entry
 lasts about 30 minutes (P11); after it the site refuses every search,
-and the run ends with a loud stop at the second refusal. When the
+the reload at the second refusal leaves the tab at the waiting room,
+and the session ends with a loud stop. When the
 sign-in lapses, the next answer is a page in place of data, and the
 run ends with a loud stop.
 
@@ -213,14 +224,15 @@ the basket is unaffected.
 |---|---|---|---|---|
 | Ticketing site, searches | Existing since 2026-03-26 through the page; sent by the extension since 2026-12-13 | Free | Your sign-in | One search for each check, about 4.5 a minute against an allowance of about 5 |
 | Ticketing site, lock, basket, and basket count | Sent by the extension since 2026-12-13 | Free | Your sign-in | A fixed handful for each run |
-| Email web app on `script.google.com` | New on 2026-12-13, replacing one in use since 2026-03-26 | Free, about 100 emails a day | Shared secret in `config.js` | One request when a run starts to search, and one when it ends in the basket or in a loud stop |
+| Email web app on `script.google.com` | New on 2026-12-13, replacing one in use since 2026-03-26 | Free, about 100 emails a day | Shared secret in `config.js` | One request for each session that ends with tickets in the basket; none otherwise |
 
 | Part of a run | Calls | Grows with |
 |---|---|---|
-| Start | 1 basket count, 1 email request | Nothing, fixed |
+| Start | 1 basket count | Nothing, fixed |
 | Search loop | 1 search for each check; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
 | Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer | The number of areas someone else took first |
-| End | 1 email request, sent again up to twice when it fails in transit | Nothing, fixed |
+| End with tickets | 1 email request, sent again up to twice when it fails in transit | Nothing, fixed |
+| Reload and restart | 1 reload of the ticket page, 1 basket count | Nothing, fixed; once in a session |
 
 Measured on 2026-12-13, one run for one ticket on a game with one
 ticket exchange seat listed: the check answered in 478 ms, the lock
@@ -231,7 +243,8 @@ ticket 904 ms after the answer. Every request is listed in the
 ## Architecture
 
 The extension has two parts of its own. The service worker reacts to
-the toolbar icon and talks to the email web app. The page flow is
+the toolbar icon, talks to the email web app, plays the rings, and
+reloads the ticket page for a reload and restart. The page flow is
 injected into the ticket page for each run and talks to the ticketing
 site from there, so every request carries your sign-in and comes from
 the page you opened.
@@ -259,10 +272,9 @@ site answers the one before it.
    seats in the basket at the adult price.
 6. **Confirm basket.** The page flow asks for the basket count and
    compares it with the count it read at the start of the run.
-7. **Tell you.** The banner turns green, the page flow tries to play
-   the win ring, the service worker raises a desktop notice and sends
-   the email, and the page flow opens the basket page when the email
-   request is answered and the ring has played out.
+7. **Tell you.** The banner turns green, the service worker plays the
+   win ring, raises a desktop notice, and sends the email, and the
+   page flow opens the basket page when the email request is answered.
 
 The design rests on these decisions:
 
@@ -291,42 +303,56 @@ The design rests on these decisions:
   gains nothing: at 8 and at 10 seconds the site still accepted about
   5 a minute. A burst at the start is not used either; after a burst
   of 6 the site refused every search for the next minute.
-- **The first refusal gets one rest, the second ends the run** (R8,
-  your decision of 2026-12-13, replacing the doubling wait chosen
-  earlier that day). After the first refused check of a run the page
-  flow waits the refusal rest of 60 seconds. The next refused check,
-  whenever it comes, ends the run with a loud stop that tells you to
-  join the waiting room again: a refusal that outlasts the rest means
-  the entry has expired (P11). A refusal of any other request ends
-  the run at once.
-- **Three emails mark a run, each naming the signed-in user**
-  (2026-12-13, your request). One is sent when the run starts to
-  search, one when tickets are in the basket, and one when the run
-  ends with a loud stop. The user is read from the page's account
-  menu: the first name and the membership number. The start email is
-  not waited for, so the first check is not delayed; if it fails, the
-  banner says so.
+- **A refusal gets one rest, the next a reload and restart, and two
+  more end the session** (R8, your decisions of 2026-12-13; the reload
+  was added that evening, after sessions ended on two refusals a few
+  minutes in, long before the entry expired). After a refused check
+  the page flow waits the refusal rest of 60 seconds. At the next
+  refused check, whenever it comes, the page flow hands the session's
+  totals to the service worker, which reloads the tab and 30 seconds
+  later starts the run again in it. The restarted run rests once more
+  after a refused check, and its second refused check, the fourth of
+  the session, ends the session with a loud stop. When the tab is not
+  on the ticket page 30 seconds after the reload, the site has moved
+  it to the waiting room (P11): the service worker ends the session
+  with a loud stop of its own, without a banner, because no page flow
+  is left. A refusal of any other request ends the run at once.
+- **The rings play in a page of the extension** (2026-12-13). The
+  service worker opens an offscreen document, a page of the extension
+  that is not shown, which plays the ring and closes itself. Chrome
+  lets such a page play sound without a click, the ring goes on while
+  the ticket tab moves to the basket page, and the service worker can
+  ring when the tab has left the ticket page.
+- **One email, for tickets in the basket only** (your decision of
+  the evening of 2026-12-13, replacing the three emails for start,
+  basket, and end asked for earlier that day). The email names the
+  signed-in user, read from the page's account menu as the first name
+  and the membership number, and closes with the session's time
+  active, attempts, and failures. A session that ends without tickets
+  sends nothing: the ended ring, the red banner, and the desktop
+  notice tell you.
 - **The banner carries a monitor** (2026-12-13, your request). It
-  shows the time the run has been active and the number of accepted
-  and refused checks, and it keeps its last values when the run ends.
+  shows the time the session has been active and the number of
+  accepted and refused checks, it carries on over a reload and
+  restart, and it keeps its last values when the session ends. The
+  banner is large enough to read from across a room: up to 860 pixels
+  wide, with 26-pixel text and a 34-pixel monitor.
 - **A failure in transit is tried again, then ends the run.** A
   request that fails on the network or with a server error is sent
   again up to three times with a growing wait. After that the run ends
   with a loud stop.
-- **The extension runs only on a click.** It declares no script that
-  loads with the page and holds no standing permission for the
-  ticketing site. It uses the access Chrome grants to the active tab
-  at the moment you click the toolbar icon.
+- **A session starts only on a click.** The extension declares no
+  script that loads with the page. It holds a standing permission for
+  the ticketing site for one purpose: to start the run again in the
+  tab after a reload and restart.
 
 A reader must know what the extension does not guarantee:
 
-- **A ring might not play.** Chrome lets a page play sound
-  only after you have interacted with it. The banner, the desktop
-  notice, and the email do not depend on that.
 - **The first listed area is taken as it comes.** The extension does
   not look at the price before it locks.
-- **Closing or reloading the tab ends the run silently.** A loud stop
-  needs the page flow to be alive.
+- **Closing or reloading the tab yourself ends the session
+  silently.** A loud stop needs the page flow to be alive, or a
+  reload and restart to be under way.
 - **The site is not checked beyond the address.** On a page whose
   address holds no event number, the run ends at once with the reason
   in the banner.
@@ -346,19 +372,23 @@ flowchart LR
     PAUSE -->|again| SEARCH
   end
 
-  PAUSE -.->|run ends| STOP[Loud stop]:::page
+  PAUSE -.->|2nd refusal| RELOAD[Reload and restart]:::worker
+  RELOAD -.->|again| SEARCH
+  PAUSE -.->|4th refusal| STOP[Loud stop]:::worker
+  RELOAD -.->|waiting room| STOP
   SEARCH -->|tickets| LOCK[Lock seats]:::page --> ADD[Add to basket]:::page --> CONFIRM[Confirm basket]:::page --> TELL[Tell you]:::worker --> APP[Email web app]:::ext
 
   click ICON callback "You click the extension's icon on the ticket page; this starts one run"
   click ASK callback "The service worker asks for the ticket count, 1 or 2, and the email address"
   click SEARCH callback "One check: a search of the ticket exchange for the wanted quantity"
-  click PAUSE callback "A timed wait of 13 seconds; 60 seconds once, after the first refused check; the second refused check ends the run"
+  click PAUSE callback "A timed wait of 13 seconds; 60 seconds after a refused check, once before the reload and once after it"
+  click RELOAD callback "At the second refused check the service worker reloads the tab, waits 30 seconds, and starts the run again with the same ticket count and email"
   click LOCK callback "Asks the site to hold seats in the first listed area; this is what takes them from other supporters"
   click ADD callback "Asks the site to put the locked seats in the basket at the adult price"
   click CONFIRM callback "Reads the basket count and compares it with the count at the start of the run"
   click TELL callback "Green banner, win ring, desktop notice, email, and the basket page opens"
   click APP callback "A Google Apps Script deployment in your Google account that emails the address from the prompts"
-  click STOP callback "Red banner with the reason, the ended ring, a desktop notice, and an email, whenever a run ends without tickets"
+  click STOP callback "Red banner with the reason, the ended ring, and a desktop notice, whenever a session ends without tickets; no email"
 
   classDef edge fill:#e2e8f0,stroke:#475569,color:#111;
   classDef worker fill:#e9d5ff,stroke:#7c3aed,color:#111;
@@ -386,8 +416,33 @@ signed-in page and the service worker replaced by a recorder:
   the service worker sends and found in the inbox.
 
 - The extension itself, loaded in Chrome and started from the toolbar
-  icon, sent the email for a session's start and, at the end of the
-  entry, the email for its end; both arrived.
+  icon, sent the emails that marked a session's start and end at the
+  time; both arrived. Those two emails have since been removed.
+
+Tested that evening with the loaded extension, its searches answered
+with a refusal inside the browser so that the site received none of
+them:
+
+- **Reload and restart, on a live entry.** The first refused check
+  was followed by the refusal rest. At the second, the service worker
+  reloaded the tab, which came back to the ticket page. The run
+  started again 30 seconds after the reload with the session's totals
+  carried over, rested once more at the third refusal, and ended with
+  a loud stop at the fourth. No email was sent.
+- **Reload and restart, on an expired entry.** The reload left the
+  tab at the waiting room, and 30 seconds later the service worker
+  ended the session with a loud stop of its own.
+- **The rings.** Both played through the offscreen document, which
+  closed itself when its last note ended.
+- **The banner** measured 860 pixels wide, with 26-pixel text and a
+  34-pixel monitor.
+
+One thing learned on the way: when the test also refused the search
+the page itself sends as it loads, the site answered the next basket
+count with status 401 and the text `identify`, and the restarted run
+ended at once. A reload that left the page's own search alone cleared
+it. The extension never touches the page's own requests, so this
+belongs to the test, not to the design.
 
 Not yet tested: the email for tickets in the basket sent by the
 service worker itself, a pair (P9), a lost race (P10), a lapsed
@@ -424,8 +479,9 @@ Live sessions follow these rules:
 
 | File | Part | What it holds |
 |---|---|---|
-| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, and `notifications` permissions, and the site permission for `script.google.com` |
-| `background.js` | Service worker | The prompts, the injection of the page flow, the email request, and the desktop notice |
+| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications`, `alarms`, `storage`, and `offscreen` permissions, and the site permissions for `script.google.com` and `www.eticketing.co.uk` |
+| `background.js` | Service worker | The prompts, the injection of the page flow, the email request, the desktop notice, the rings, and the reload and restart |
+| `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the two rings |
 | `config.js` | Service worker | The email web app's address, the shared secret, and the default address of the email prompt. Git ignores this file |
 | `config.example.js` | Service worker | The shape of `config.js`, without values |
 | `content_arsenal.js` | Page flow | The search loop, the lock, the basket, the banner, and the settings |
@@ -459,9 +515,11 @@ The settings are constants at the top of `content_arsenal.js`.
 |---|---|---|
 | `PAUSE_MS` | 13 seconds | The pause |
 | `REFUSAL_REST_MS` | 60 seconds | The refusal rest |
-| `REFUSALS_ALLOWED` | 1 | Refused checks a run survives; the next one ends it |
+| `REFUSALS_ALLOWED` | 1 | Refused checks the run rests after, counted from the last reload; the next one reloads the page or ends the session |
+| `RELOADS_ALLOWED` | 1 | Times a session reloads the page and restarts |
+| `RESTART_WAIT_MS`, in `background.js` | 30 seconds | The wait between the reload and the restart |
 | `TRANSIENT_RETRIES` | 3 | Times a request that failed in transit is sent again |
-| `RINGS` | Win: four rising notes, three times, 2.7 seconds. Ended: three falling notes, twice, 3.2 seconds | The notes, pace, and volume of the two rings |
+| `RINGS`, in `ring.js` | Win: four rising notes, three times, 2.4 seconds. Ended: three falling notes, twice, 2.8 seconds | The notes, pace, and volume of the two rings |
 
 ### Requests <a id="appendix-requests"></a>
 
@@ -552,8 +610,8 @@ app's `/exec` address:
 |---|---|
 | `secret` | The shared secret |
 | `to` | The address from the prompts |
-| `subject` | `Arsenal session started`, `Arsenal tickets in basket`, or `Arsenal session ended`, each followed by the signed-in user |
-| `body` | The game, the signed-in user, and what happened. For tickets, the address of the basket page. Both emails that end a session close with the time active, the attempts (searches sent), and the failures (searches refused) |
+| `subject` | `Arsenal tickets in basket`, followed by the signed-in user |
+| `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the attempts (searches sent), and the failures (searches refused) |
 
 A request that fails in transit, or with a server error, is sent again
 up to twice with a growing wait. The web app answers `{"ok": true}`

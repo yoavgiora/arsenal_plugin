@@ -5,6 +5,13 @@ importScripts("config.js");
 
 // How many times the email request is sent when it fails in transit.
 const EMAIL_ATTEMPTS = 3;
+// How long after a reload of the ticket page the run is started again.
+const RESTART_WAIT_MS = 30000;
+// A restart that is waiting for its time is kept under this name plus the
+// tab's number, both as an alarm and in the session storage, so that it
+// outlives a service worker that Chrome put to sleep in between.
+const RESTART_PREFIX = "arsenal-restart:";
+const TICKET_HOST = "www.eticketing.co.uk";
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "sendEmail") {
@@ -13,17 +20,147 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === "notify") {
-    chrome.notifications.create({
-      type: "basic",
-      iconUrl: "football.png",
-      title: message.title,
-      message: message.message,
-      requireInteraction: true,
-    });
+    notify(message.title, message.message);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.action === "ring") {
+    playRing(message.kind).then(sendResponse);
+    return true;
+  }
+
+  if (message.action === "reloadAndRestart") {
+    reloadAndScheduleRestart(sender.tab?.id, message).then(sendResponse);
+    return true;
   }
 
   return false;
 });
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (!alarm.name.startsWith(RESTART_PREFIX)) {
+    return;
+  }
+  const stored = await chrome.storage.session.get(alarm.name);
+  await chrome.storage.session.remove(alarm.name);
+  const pending = stored[alarm.name];
+  if (pending) {
+    await restartRun(pending);
+  }
+});
+
+function notify(title, message) {
+  chrome.notifications.create({
+    type: "basic",
+    iconUrl: "football.png",
+    title,
+    message,
+    requireInteraction: true,
+  });
+}
+
+// Plays the "win" or the "ended" ring in an offscreen document: a page of the
+// extension that Chrome lets play sound without a click, and that goes on
+// playing while the ticket tab moves to another page. The document plays the
+// ring named in its address and closes itself.
+async function playRing(kind) {
+  try {
+    if (await chrome.offscreen.hasDocument()) {
+      await chrome.offscreen.closeDocument();
+    }
+    await chrome.offscreen.createDocument({
+      url: `ring.html?ring=${encodeURIComponent(kind)}`,
+      reasons: ["AUDIO_PLAYBACK"],
+      justification: "Plays the ring that tells you tickets are in the basket or the session ended.",
+    });
+    return { ok: true };
+  } catch (error) {
+    console.error("Arsenal extension: the ring could not be played", error);
+    return { ok: false, error: String(error) };
+  }
+}
+
+// The page flow asks for this at the second refused search since the last
+// reload. The tab is reloaded now; the alarm starts the run again later.
+async function reloadAndScheduleRestart(tabId, request) {
+  try {
+    if (!tabId) {
+      throw new Error("the request did not come from a tab");
+    }
+    const name = RESTART_PREFIX + tabId;
+    await chrome.storage.session.set({
+      [name]: {
+        tabId,
+        ticketCount: request.ticketCount,
+        email: request.email,
+        eventId: request.eventId,
+        carried: request.carried,
+      },
+    });
+    await chrome.tabs.reload(tabId);
+    await chrome.alarms.create(name, { when: Date.now() + RESTART_WAIT_MS });
+    return { ok: true };
+  } catch (error) {
+    console.error("Arsenal extension: the ticket page could not be reloaded", error);
+    return { ok: false, error: String(error) };
+  }
+}
+
+// Starts the run again in the reloaded tab, with the ticket count and email
+// typed at the start of the session. When the tab is not on the ticket page,
+// the site has most likely sent it to the waiting room: the session ends here,
+// with the ended ring and a desktop notice, because no page flow is left to
+// say so.
+async function restartRun(pending) {
+  let problem;
+  try {
+    const tab = await chrome.tabs.get(pending.tabId);
+    if (isTicketPage(tab.url, pending.eventId)) {
+      await startRun(pending.tabId, pending.ticketCount, pending.email, pending.carried);
+      return;
+    }
+    problem = "the tab was not on the ticket page";
+  } catch (error) {
+    problem = `the run could not be started in the tab (${error?.message ?? error})`;
+  }
+
+  const reason =
+    `The ticketing site refused ${pending.carried.refused} searches. The page was reloaded, and ` +
+    `${RESTART_WAIT_MS / 1000} seconds later ${problem}. Your entry to the site has most likely ` +
+    "expired: join the waiting room and start again.";
+  console.error("Arsenal extension: the run stopped.", reason);
+  playRing("ended");
+  notify("Arsenal session ended", reason);
+}
+
+function isTicketPage(url, eventId) {
+  if (!url) {
+    return false;
+  }
+  const address = new URL(url);
+  const shown = address.pathname.match(/\/EDP\/Event\/Index\/(\d+)/)?.[1];
+  return address.hostname === TICKET_HOST && Number(shown) === eventId;
+}
+
+// Starts the page flow in a tab. `carried` is null for a session you start
+// from the toolbar, and holds the session's totals for a restart.
+async function startRun(tabId, ticketCount, email, carried) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    func: (count, mail, totals) => {
+      window.__arsenalTicketCount = count;
+      window.__arsenalEmail = mail;
+      window.__arsenalCarried = totals;
+    },
+    args: [ticketCount, email, carried],
+  });
+
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ["content_arsenal.js"],
+  });
+}
 
 // Posts one email request to the email web app. A failure in transit is sent
 // again with a growing wait; a refusal by the web app is final. The caller
@@ -71,6 +208,9 @@ chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id) {
     return;
   }
+  // A start by hand replaces a restart that is still waiting for this tab.
+  await chrome.alarms.clear(RESTART_PREFIX + tab.id);
+  await chrome.storage.session.remove(RESTART_PREFIX + tab.id);
 
   const [promptInjection] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
@@ -115,19 +255,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     return;
   }
 
-  await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: (count, mail) => {
-      window.__arsenalTicketCount = count;
-      window.__arsenalEmail = mail;
-    },
-    args: [ticketCount, email],
-  });
-
-  await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    files: ["content_arsenal.js"],
-  });
+  await startRun(tab.id, ticketCount, email, null);
 });
 
 // The reason the email web app gave for not sending, or null when it sent.

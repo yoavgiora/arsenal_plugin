@@ -8,11 +8,15 @@
 // accepts about 5 searches a minute; one every 13 seconds was never refused
 // (measured 2026-12-13).
 var PAUSE_MS = 13000;
-// The run rests this long after its first refused search. A second refused
-// search ends the run: refusals are kept to the minimum, and a refusal that
-// outlasts the rest means the entry to the site has expired.
+// The run rests this long after a refused search. The next refused search
+// reloads the page and restarts the run; after that reload the same rule
+// applies once more, and then the next refused search ends the run. Refusals
+// are kept to the minimum: at most four in a session.
 var REFUSAL_REST_MS = 60000;
+// Refused searches the run rests after, counted from the last reload.
 var REFUSALS_ALLOWED = 1;
+// How many times a session reloads the page and restarts.
+var RELOADS_ALLOWED = 1;
 // How many times a request that failed in transit is sent again.
 var TRANSIENT_RETRIES = 3;
 var SITE_ROOT = "/arsenal";
@@ -23,50 +27,42 @@ var EXCHANGE_TOGGLE_ID = "ResaleTicketsLabel";
 var EXCHANGE_TOGGLE_LABEL = "Include Tickets Posted on Ticket Exchange";
 // The price class the site uses for an adult ticket.
 var ADULT_PRICE_CLASS = 1;
-// The two rings, told apart by ear: a quick rising chime when the tickets are
-// in the basket, a slow falling buzz when the session ends without tickets.
-// The notes, in hertz, play one after the other; the phrase plays `rounds`
-// times with a gap between rounds.
-var RINGS = {
-  win: {
-    wave: "triangle",
-    notes: [523.25, 659.25, 783.99, 1046.5],
-    noteSeconds: 0.16,
-    gapSeconds: 0.25,
-    rounds: 3,
-    volume: 0.6,
-  },
-  ended: {
-    wave: "sawtooth",
-    notes: [392.0, 311.13, 233.08],
-    noteSeconds: 0.4,
-    gapSeconds: 0.4,
-    rounds: 2,
-    volume: 0.3,
-  },
-};
 
 if (window.__arsenalRunActive) {
   window.alert("Arsenal extension: a run is already active in this tab.");
 } else {
   window.__arsenalRunActive = true;
-  runArsenalFlow(window.__arsenalTicketCount === 1 ? 1 : 2, window.__arsenalEmail).finally(() => {
+  // `void` keeps the run's promise from being the script's result: the
+  // service worker's injection then ends when the run has started, not when
+  // it is over.
+  void runArsenalFlow(
+    window.__arsenalTicketCount === 1 ? 1 : 2,
+    window.__arsenalEmail,
+    window.__arsenalCarried ?? null,
+  ).finally(() => {
     window.__arsenalRunActive = false;
   });
 }
 
-async function runArsenalFlow(ticketCount, email) {
+// `carried` is null when you start a session from the toolbar. After a reload
+// the service worker passes the session's totals so far, and the session goes
+// on: same start time, same counts.
+async function runArsenalFlow(ticketCount, email, carried) {
   const run = {
     ticketCount,
     email,
     eventId: Number(location.pathname.match(/\/EDP\/Event\/Index\/(\d+)/)?.[1]),
     user: signedInUser(),
-    startedAt: Date.now(),
-    checks: 0,
-    accepted: 0,
-    refused: 0,
+    startedAt: carried?.startedAt ?? Date.now(),
+    checks: carried?.checks ?? 0,
+    accepted: carried?.accepted ?? 0,
+    refused: carried?.refused ?? 0,
+    reloads: carried?.reloads ?? 0,
+    refusedSinceReload: 0,
     stopRequested: false,
-    notifyOnStop: false,
+    // A session that got as far as searching ends with the ended ring; a
+    // run that could not start only shows the reason in the banner.
+    notifyOnStop: carried !== null,
   };
   const banner = createBanner(run);
 
@@ -84,7 +80,9 @@ async function runArsenalFlow(ticketCount, email) {
 
     const basketBefore = await basketCount();
     run.notifyOnStop = true;
-    announceStart(run, banner);
+    if (carried !== null) {
+      banner.show("The page was reloaded after two refused checks. Searching again.");
+    }
 
     for (;;) {
       const areas = await searchUntilTickets(run, banner);
@@ -106,7 +104,7 @@ async function runArsenalFlow(ticketCount, email) {
 
     await announceBasket(run, banner);
   } catch (error) {
-    await announceStop(run, banner, error);
+    announceStop(run, banner, error);
   }
 }
 
@@ -139,6 +137,7 @@ async function searchUntilTickets(run, banner) {
 
     if (answer.refused) {
       run.refused += 1;
+      run.refusedSinceReload += 1;
       console.warn(`Arsenal extension: check ${run.checks} refused with status ${answer.refused}`);
       await restAfterRefusal(run, banner, answer.refused);
       continue;
@@ -178,22 +177,61 @@ async function search(path) {
   }
 }
 
-// The first refused search of a run gets one long rest. The next refused
-// search, whenever it comes, ends the run.
+// A refused search gets one long rest. The next refused search reloads the
+// page and restarts the run. After that reload the rule runs once more, and
+// its second refused search ends the run.
 async function restAfterRefusal(run, banner, refusedStatus) {
-  if (run.refused > REFUSALS_ALLOWED) {
-    throw stopRun(
-      `The ticketing site refused a search for the ${run.refused === 2 ? "second" : `${run.refused}th`} time ` +
-        `(status ${refusedStatus}). Your entry to the site has most likely expired: ` +
-        "reload the ticket page, join the waiting room, and start again.",
+  const canReload = run.reloads < RELOADS_ALLOWED;
+
+  if (run.refusedSinceReload <= REFUSALS_ALLOWED) {
+    banner.show(
+      `The site refused check ${run.checks} (status ${refusedStatus}). ` +
+        `Resting ${REFUSAL_REST_MS / 1000} seconds; the next refusal ` +
+        (canReload ? "reloads the page." : "ends the run."),
     );
+    await waitInRun(run, REFUSAL_REST_MS);
+    return;
   }
 
-  banner.show(
-    `The site refused check ${run.checks} (status ${refusedStatus}). ` +
-      `Resting ${REFUSAL_REST_MS / 1000} seconds; the next refusal ends the run.`,
+  if (canReload) {
+    await reloadAndRestart(run, banner, refusedStatus);
+  }
+  throw stopRun(
+    `The ticketing site refused ${run.refused} searches (status ${refusedStatus}), ` +
+      "and reloading the page did not help. Your entry to the site has most likely expired: " +
+      "reload the ticket page, join the waiting room, and start again.",
   );
-  await waitInRun(run, REFUSAL_REST_MS);
+}
+
+// Asks the service worker to reload this tab and to start the run again in
+// the reloaded page with the same ticket count and email. The reload ends
+// this page flow, so the function returns only by throwing.
+async function reloadAndRestart(run, banner, refusedStatus) {
+  banner.show(
+    `The site refused check ${run.checks} too (status ${refusedStatus}). ` +
+      "Reloading the page; the run restarts by itself.",
+  );
+  const answer = await askWorker({
+    action: "reloadAndRestart",
+    ticketCount: run.ticketCount,
+    email: run.email,
+    eventId: run.eventId,
+    carried: {
+      startedAt: run.startedAt,
+      checks: run.checks,
+      accepted: run.accepted,
+      refused: run.refused,
+      reloads: run.reloads + 1,
+    },
+  });
+  if (!answer.ok) {
+    throw stopRun(
+      `The ticketing site refused ${run.refused} searches (status ${refusedStatus}), ` +
+        `and the page could not be reloaded: ${answer.error}`,
+    );
+  }
+  // The service worker reloads the tab once it has answered.
+  await new Promise(() => {});
 }
 
 // The state of the page's "Include Tickets Posted on Ticket Exchange" toggle:
@@ -360,24 +398,8 @@ async function siteRequest(method, path, body) {
 
 // ------------------------------------------------------------ announcing
 
-// Tells you by email that a run has begun, and for which signed-in user.
-// The run does not wait for the email; a failure shows in the banner's
-// monitor line and in the console.
-function announceStart(run, banner) {
-  const tickets = run.ticketCount === 1 ? "1 ticket" : `${run.ticketCount} tickets together`;
-  sendEmail(
-    run.email,
-    `Arsenal session started: ${run.user}`,
-    `${eventName()}: searching the ticket exchange for ${tickets}.\n\n` +
-      `Signed-in user: ${run.user}\nStarted: ${new Date(run.startedAt).toLocaleString()}`,
-  ).then((mail) => {
-    if (!mail.ok) {
-      banner.note(`The start email could not be sent: ${mail.error}`);
-      console.error("Arsenal extension: the start email could not be sent", mail);
-    }
-  });
-}
-
+// The one email of a session is sent here: only tickets in the basket are
+// worth an email (decided 2026-12-13).
 async function announceBasket(run, banner) {
   const minutes = await basketMinutesLeft().catch(() => null);
   const held = minutes === null ? "" : ` They are held for ${minutes} minutes.`;
@@ -385,26 +407,25 @@ async function announceBasket(run, banner) {
   const summary = `${tickets} in the basket.${held}`;
 
   banner.show(summary, "success");
-  const ringEnded = playRing("win");
+  playRing("win");
   notifyDesktop("Arsenal tickets in the basket", summary);
   const mail = await sendEmail(
     run.email,
     `Arsenal tickets in basket: ${run.user}`,
     `${eventName()}: ${summary}\n\nCheck out now: ${location.origin}${BASKET_PAGE}\n\n` +
-      sessionSummary(run, "tickets in the basket"),
+      sessionSummary(run),
   );
   if (!mail.ok) {
     banner.show(`${summary} The email could not be sent: ${mail.error}`, "success");
     console.error("Arsenal extension: the email could not be sent", mail);
   }
 
-  // Leaving the page cuts the sound, so the basket page opens once the win
-  // ring has played out.
-  await ringEnded;
   location.assign(BASKET_PAGE);
 }
 
-async function announceStop(run, banner, error) {
+// A session that ends without tickets is told by the ended ring, the red
+// banner, and a desktop notice. No email is sent.
+function announceStop(run, banner, error) {
   const reason = error?.isStopRun ? error.message : `The extension failed: ${error?.stack ?? error}`;
   console.error("Arsenal extension: the run stopped.", reason);
   banner.show(`The run stopped. ${reason}`, "stopped");
@@ -414,24 +435,14 @@ async function announceStop(run, banner, error) {
   }
   playRing("ended");
   notifyDesktop("Arsenal session ended", reason);
-  const mail = await sendEmail(
-    run.email,
-    `Arsenal session ended: ${run.user}`,
-    `${eventName()}: the session ended without tickets.\n\n${reason}\n\n` +
-      sessionSummary(run, "no tickets"),
-  );
-  if (!mail.ok) {
-    console.error("Arsenal extension: the email could not be sent", mail);
-  }
 }
 
-// The closing lines of both emails that end a session: who, how it ended,
-// how long it ran, and how many searches were sent and refused.
-function sessionSummary(run, outcome) {
+// The closing lines of the email: who, how long the session ran, and how
+// many searches were sent and refused.
+function sessionSummary(run) {
   const seconds = Math.floor((Date.now() - run.startedAt) / 1000);
   return (
     `Signed-in user: ${run.user}\n` +
-    `Session ended with: ${outcome}\n` +
     `Time active: ${Math.floor(seconds / 60)} min ${seconds % 60} s\n` +
     `Attempts: ${run.checks}\n` +
     `Failures: ${run.refused}`
@@ -446,8 +457,28 @@ function stopRun(message, options = {}) {
 }
 
 function sendEmail(email, subject, body) {
+  return askWorker({ action: "sendEmail", email, subject, body });
+}
+
+function notifyDesktop(title, message) {
+  askWorker({ action: "notify", title, message });
+}
+
+// Plays the "win" or the "ended" ring. The service worker plays it, so the
+// sound does not depend on the page and outlasts a move to the basket page.
+function playRing(kind) {
+  askWorker({ action: "ring", kind }).then((answer) => {
+    if (!answer.ok) {
+      console.warn(`Arsenal extension: the "${kind}" ring could not be played`, answer.error);
+    }
+  });
+}
+
+// Sends one message to the service worker and settles with its answer. A
+// message that could not be delivered settles as a failure, never throws.
+function askWorker(message) {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ action: "sendEmail", email, subject, body }, (response) => {
+    chrome.runtime.sendMessage(message, (response) => {
       if (chrome.runtime.lastError) {
         resolve({ ok: false, error: chrome.runtime.lastError.message });
         return;
@@ -457,61 +488,23 @@ function sendEmail(email, subject, body) {
   });
 }
 
-function notifyDesktop(title, message) {
-  chrome.runtime.sendMessage({ action: "notify", title, message }, () => {
-    // Reading lastError keeps Chrome from logging an unchecked error.
-    void chrome.runtime.lastError;
-  });
-}
-
-// Plays the "win" or the "ended" ring. Chrome only lets a page play sound
-// after you have interacted with it, so a ring is an addition to the banner,
-// the desktop notice, and the email. The promise settles when the ring's own
-// length has passed, whether or not Chrome let it sound.
-function playRing(kind) {
-  const ring = RINGS[kind];
-  const roundSeconds = ring.notes.length * ring.noteSeconds + ring.gapSeconds;
-  try {
-    const audio = new AudioContext();
-    for (let round = 0; round < ring.rounds; round += 1) {
-      ring.notes.forEach((hertz, index) => {
-        const start = audio.currentTime + round * roundSeconds + index * ring.noteSeconds;
-        const end = start + ring.noteSeconds;
-        const oscillator = audio.createOscillator();
-        const volume = audio.createGain();
-        oscillator.type = ring.wave;
-        oscillator.frequency.value = hertz;
-        // Each note fades out, so the notes are heard apart and do not click.
-        volume.gain.setValueAtTime(ring.volume, start);
-        volume.gain.exponentialRampToValueAtTime(0.001, end);
-        oscillator.connect(volume).connect(audio.destination);
-        oscillator.start(start);
-        oscillator.stop(end);
-      });
-    }
-  } catch (error) {
-    console.warn(`Arsenal extension: the "${kind}" ring could not be played`, error);
-    return Promise.resolve();
-  }
-  return sleep(ring.rounds * roundSeconds * 1000);
-}
-
 function createBanner(run) {
   document.getElementById("arsenal-extension-banner")?.remove();
 
   const box = document.createElement("div");
   box.id = "arsenal-extension-banner";
   box.style.cssText =
-    "position:fixed;top:12px;right:12px;z-index:2147483647;max-width:420px;padding:12px 14px;" +
-    "border-radius:8px;font:14px/1.4 system-ui,sans-serif;color:#fff;background:#1f2937;" +
-    "box-shadow:0 4px 16px rgba(0,0,0,.35)";
+    "position:fixed;top:12px;right:12px;z-index:2147483647;box-sizing:border-box;" +
+    "width:min(860px,calc(100vw - 24px));padding:24px 28px;" +
+    "border-radius:12px;font:26px/1.35 system-ui,sans-serif;color:#fff;background:#1f2937;" +
+    "box-shadow:0 6px 24px rgba(0,0,0,.4)";
   const text = document.createElement("div");
   // The monitor: time active and the count of accepted and refused searches.
   const monitor = document.createElement("div");
   monitor.id = "arsenal-extension-monitor";
   monitor.style.cssText =
-    "margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.25);" +
-    "font-variant-numeric:tabular-nums";
+    "margin-top:16px;padding-top:16px;border-top:2px solid rgba(255,255,255,.25);" +
+    "font-size:34px;font-weight:600;font-variant-numeric:tabular-nums";
   const showMonitor = () => {
     const seconds = Math.floor((Date.now() - run.startedAt) / 1000);
     const clock =
@@ -525,13 +518,13 @@ function createBanner(run) {
   stop.type = "button";
   stop.textContent = "Stop";
   stop.style.cssText =
-    "margin-top:8px;padding:4px 12px;border:0;border-radius:4px;cursor:pointer;font:inherit";
+    "margin-top:16px;padding:8px 28px;border:0;border-radius:8px;cursor:pointer;font:inherit";
   stop.addEventListener("click", () => {
     run.stopRequested = true;
     stop.disabled = true;
   });
   const note = document.createElement("div");
-  note.style.cssText = "margin-top:6px;color:#fde68a";
+  note.style.cssText = "margin-top:12px;color:#fde68a";
   note.hidden = true;
   box.append(text, monitor, note, stop);
   document.documentElement.append(box);
