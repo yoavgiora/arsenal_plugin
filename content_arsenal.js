@@ -23,6 +23,28 @@ var EXCHANGE_TOGGLE_ID = "ResaleTicketsLabel";
 var EXCHANGE_TOGGLE_LABEL = "Include Tickets Posted on Ticket Exchange";
 // The price class the site uses for an adult ticket.
 var ADULT_PRICE_CLASS = 1;
+// The two rings, told apart by ear: a quick rising chime when the tickets are
+// in the basket, a slow falling buzz when the session ends without tickets.
+// The notes, in hertz, play one after the other; the phrase plays `rounds`
+// times with a gap between rounds.
+var RINGS = {
+  win: {
+    wave: "triangle",
+    notes: [523.25, 659.25, 783.99, 1046.5],
+    noteSeconds: 0.16,
+    gapSeconds: 0.25,
+    rounds: 3,
+    volume: 0.6,
+  },
+  ended: {
+    wave: "sawtooth",
+    notes: [392.0, 311.13, 233.08],
+    noteSeconds: 0.4,
+    gapSeconds: 0.4,
+    rounds: 2,
+    volume: 0.3,
+  },
+};
 
 if (window.__arsenalRunActive) {
   window.alert("Arsenal extension: a run is already active in this tab.");
@@ -363,7 +385,7 @@ async function announceBasket(run, banner) {
   const summary = `${tickets} in the basket.${held}`;
 
   banner.show(summary, "success");
-  playAlarm();
+  const ringEnded = playRing("win");
   notifyDesktop("Arsenal tickets in the basket", summary);
   const mail = await sendEmail(
     run.email,
@@ -376,6 +398,9 @@ async function announceBasket(run, banner) {
     console.error("Arsenal extension: the email could not be sent", mail);
   }
 
+  // Leaving the page cuts the sound, so the basket page opens once the win
+  // ring has played out.
+  await ringEnded;
   location.assign(BASKET_PAGE);
 }
 
@@ -387,7 +412,7 @@ async function announceStop(run, banner, error) {
   if (error?.quiet || !run.notifyOnStop) {
     return;
   }
-  playAlarm();
+  playRing("ended");
   notifyDesktop("Arsenal session ended", reason);
   const mail = await sendEmail(
     run.email,
@@ -439,21 +464,36 @@ function notifyDesktop(title, message) {
   });
 }
 
-// Chrome only lets a page play sound after you have interacted with it, so
-// the alarm is an addition to the banner, the desktop notice, and the email.
-function playAlarm() {
+// Plays the "win" or the "ended" ring. Chrome only lets a page play sound
+// after you have interacted with it, so a ring is an addition to the banner,
+// the desktop notice, and the email. The promise settles when the ring's own
+// length has passed, whether or not Chrome let it sound.
+function playRing(kind) {
+  const ring = RINGS[kind];
+  const roundSeconds = ring.notes.length * ring.noteSeconds + ring.gapSeconds;
   try {
     const audio = new AudioContext();
-    for (let beep = 0; beep < 6; beep += 1) {
-      const oscillator = audio.createOscillator();
-      oscillator.frequency.value = 880;
-      oscillator.connect(audio.destination);
-      oscillator.start(audio.currentTime + beep * 0.5);
-      oscillator.stop(audio.currentTime + beep * 0.5 + 0.3);
+    for (let round = 0; round < ring.rounds; round += 1) {
+      ring.notes.forEach((hertz, index) => {
+        const start = audio.currentTime + round * roundSeconds + index * ring.noteSeconds;
+        const end = start + ring.noteSeconds;
+        const oscillator = audio.createOscillator();
+        const volume = audio.createGain();
+        oscillator.type = ring.wave;
+        oscillator.frequency.value = hertz;
+        // Each note fades out, so the notes are heard apart and do not click.
+        volume.gain.setValueAtTime(ring.volume, start);
+        volume.gain.exponentialRampToValueAtTime(0.001, end);
+        oscillator.connect(volume).connect(audio.destination);
+        oscillator.start(start);
+        oscillator.stop(end);
+      });
     }
   } catch (error) {
-    console.warn("Arsenal extension: the alarm sound could not be played", error);
+    console.warn(`Arsenal extension: the "${kind}" ring could not be played`, error);
+    return Promise.resolve();
   }
+  return sleep(ring.rounds * roundSeconds * 1000);
 }
 
 function createBanner(run) {

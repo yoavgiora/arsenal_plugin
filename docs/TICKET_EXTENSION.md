@@ -68,9 +68,14 @@ and tells you so that you can check out.
   been active and how many checks the site accepted and refused.
 - **Desktop notice**: a notification from Chrome that stays on screen
   until you dismiss it.
+- **Ring**: a short tune the page flow plays when a run ends. The win
+  ring, a quick rising chime, means tickets are in the basket. The
+  ended ring, a slow falling buzz, means the run ended without
+  tickets.
 - **Loud stop**: what happens when a run ends without tickets: the
-  banner turns red and gives the reason, and a desktop notice and an
-  email carry the same reason.
+  banner turns red and gives the reason, the page flow tries to play
+  the ended ring, and a desktop notice and an email carry the same
+  reason.
 - **Email web app**: a Google Apps Script deployment that sends an
   email, from the Google account that deployed it, when it receives a
   request carrying the shared secret. Its code is in
@@ -255,8 +260,9 @@ site answers the one before it.
 6. **Confirm basket.** The page flow asks for the basket count and
    compares it with the count it read at the start of the run.
 7. **Tell you.** The banner turns green, the page flow tries to play
-   an alarm, the service worker raises a desktop notice and sends the
-   email, and the page flow opens the basket page.
+   the win ring, the service worker raises a desktop notice and sends
+   the email, and the page flow opens the basket page when the email
+   request is answered and the ring has played out.
 
 The design rests on these decisions:
 
@@ -314,7 +320,7 @@ The design rests on these decisions:
 
 A reader must know what the extension does not guarantee:
 
-- **The alarm sound might not play.** Chrome lets a page play sound
+- **A ring might not play.** Chrome lets a page play sound
   only after you have interacted with it. The banner, the desktop
   notice, and the email do not depend on that.
 - **The first listed area is taken as it comes.** The extension does
@@ -350,9 +356,9 @@ flowchart LR
   click LOCK callback "Asks the site to hold seats in the first listed area; this is what takes them from other supporters"
   click ADD callback "Asks the site to put the locked seats in the basket at the adult price"
   click CONFIRM callback "Reads the basket count and compares it with the count at the start of the run"
-  click TELL callback "Green banner, alarm, desktop notice, email, and the basket page opens"
+  click TELL callback "Green banner, win ring, desktop notice, email, and the basket page opens"
   click APP callback "A Google Apps Script deployment in your Google account that emails the address from the prompts"
-  click STOP callback "Red banner with the reason, a desktop notice, and an email, whenever a run ends without tickets"
+  click STOP callback "Red banner with the reason, the ended ring, a desktop notice, and an email, whenever a run ends without tickets"
 
   classDef edge fill:#e2e8f0,stroke:#475569,color:#111;
   classDef worker fill:#e9d5ff,stroke:#7c3aed,color:#111;
@@ -455,6 +461,7 @@ The settings are constants at the top of `content_arsenal.js`.
 | `REFUSAL_REST_MS` | 60 seconds | The refusal rest |
 | `REFUSALS_ALLOWED` | 1 | Refused checks a run survives; the next one ends it |
 | `TRANSIENT_RETRIES` | 3 | Times a request that failed in transit is sent again |
+| `RINGS` | Win: four rising notes, three times, 2.7 seconds. Ended: three falling notes, twice, 3.2 seconds | The notes, pace, and volume of the two rings |
 
 ### Requests <a id="appendix-requests"></a>
 
