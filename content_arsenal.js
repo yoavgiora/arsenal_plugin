@@ -17,6 +17,11 @@ var REFUSAL_REST_MS = 60000;
 var REFUSALS_ALLOWED = 1;
 // How many times a session reloads the page and restarts.
 var RELOADS_ALLOWED = 1;
+// The wait after a search the site answers with "the ticket exchange is
+// closed for this event", and the number of such answers in a session that
+// ends it (decided 2026-12-14).
+var CLOSED_REST_MS = 60000;
+var CLOSED_ALLOWED = 4;
 // How many times a request that failed in transit is sent again.
 var TRANSIENT_RETRIES = 3;
 var SITE_ROOT = "/arsenal";
@@ -57,6 +62,7 @@ async function runArsenalFlow(ticketCount, email, carried) {
     checks: carried?.checks ?? 0,
     accepted: carried?.accepted ?? 0,
     refused: carried?.refused ?? 0,
+    closed: carried?.closed ?? 0,
     reloads: carried?.reloads ?? 0,
     refusedSinceReload: 0,
     stopRequested: false,
@@ -142,8 +148,17 @@ async function searchUntilTickets(run, banner) {
       await restAfterRefusal(run, banner, answer.refused);
       continue;
     }
+    const closedReason = exchangeClosed(answer.json);
+    if (closedReason !== null) {
+      run.closed += 1;
+      console.warn(`Arsenal extension: check ${run.checks} found the ticket exchange closed: ${closedReason}`);
+      await restWhileClosed(run, banner, closedReason);
+      continue;
+    }
     if (!Array.isArray(answer.json)) {
-      throw stopRun("The search answered with something other than a list of areas.");
+      throw stopRun(
+        `The search answered with something other than a list of areas: ${answerStart(answer.text)}`,
+      );
     }
     run.accepted += 1;
 
@@ -175,6 +190,35 @@ async function search(path) {
     }
     throw error;
   }
+}
+
+// The site's reason when it answered a search with "the ticket exchange is
+// closed for this event", or null for any other answer. The answer was seen on
+// 2026-12-14: {"success":false,"errors":["Resale mode TicketExchange is
+// disabled for resale for this event 3984."]}
+function exchangeClosed(json) {
+  if (json?.success !== false || !Array.isArray(json.errors)) {
+    return null;
+  }
+  const reason = json.errors.find((error) => /disabled for resale/i.test(String(error)));
+  return reason === undefined ? null : String(reason);
+}
+
+// While the ticket exchange is closed for the game, each closed answer waits
+// one minute before the next search. The closed answer that reaches the limit
+// ends the session.
+async function restWhileClosed(run, banner, closedReason) {
+  if (run.closed >= CLOSED_ALLOWED) {
+    throw stopRun(
+      `The ticket exchange stayed closed for this game: the site answered ${run.closed} searches, ` +
+        `a minute apart, that it is closed ("${closedReason}"). Start again when the club reopens it.`,
+    );
+  }
+  banner.show(
+    `The ticket exchange is closed for this game (check ${run.checks}, ` +
+      `${run.closed} of ${CLOSED_ALLOWED}). Searching again in ${CLOSED_REST_MS / 1000} seconds.`,
+  );
+  await waitInRun(run, CLOSED_REST_MS);
 }
 
 // A refused search gets one long rest. The next refused search reloads the
@@ -221,6 +265,7 @@ async function reloadAndRestart(run, banner, refusedStatus) {
       checks: run.checks,
       accepted: run.accepted,
       refused: run.refused,
+      closed: run.closed,
       reloads: run.reloads + 1,
     },
   });
@@ -312,7 +357,7 @@ async function releaseLocks(run) {
 async function basketCount() {
   const answer = await siteRequest("POST", "/Checkout/Basket/ItemsCount");
   if (typeof answer.json !== "number") {
-    throw stopRun("The site did not answer with a basket count.");
+    throw stopRun(`The site did not answer with a basket count: ${answerStart(answer.text)}`);
   }
   return answer.json;
 }
@@ -367,7 +412,9 @@ async function siteRequest(method, path, body) {
       continue;
     }
     if (response.status === 401 || response.status === 403 || response.status === 429) {
-      const refusal = stopRun(`The ticketing site refused the request (status ${response.status}).`);
+      const refusal = stopRun(
+        `The ticketing site refused ${requestName(method, path)} (status ${response.status}).`,
+      );
       refusal.refusedStatus = response.status;
       throw refusal;
     }
@@ -376,8 +423,8 @@ async function siteRequest(method, path, body) {
     const isPage = (response.headers.get("content-type") ?? "").includes("text/html");
     if (response.redirected || isPage) {
       throw stopRun(
-        "The ticketing site answered with a page in place of data. " +
-          "The sign-in has most likely lapsed, or the site moved you to its queue.",
+        `The ticketing site answered ${requestName(method, path)} with a page in place of data ` +
+          `(${response.url}). The sign-in has most likely lapsed, or the site moved you to its queue.`,
       );
     }
 
@@ -392,8 +439,19 @@ async function siteRequest(method, path, body) {
 
   throw stopRun(
     `The ticketing site could not be reached after ${TRANSIENT_RETRIES + 1} tries ` +
-      `(${method} ${path.split("?")[0]}: ${lastFailure}).`,
+      `(${requestName(method, path)}: ${lastFailure}).`,
   );
+}
+
+// A request as the stop reason names it: the method and the address without
+// its query.
+function requestName(method, path) {
+  return `${method} ${SITE_ROOT}${path.split("?")[0]}`;
+}
+
+// The start of a site answer, for a stop reason.
+function answerStart(text) {
+  return text === "" ? "an empty answer" : `"${text.slice(0, 200)}"`;
 }
 
 // ------------------------------------------------------------ announcing
@@ -407,7 +465,7 @@ async function announceBasket(run, banner) {
   const summary = `${tickets} in the basket.${held}`;
 
   banner.show(summary, "success");
-  playRing("win");
+  playRing("win", banner);
   notifyDesktop("Arsenal tickets in the basket", summary);
   const mail = await sendEmail(
     run.email,
@@ -433,7 +491,7 @@ function announceStop(run, banner, error) {
   if (error?.quiet || !run.notifyOnStop) {
     return;
   }
-  playRing("ended");
+  playRing("ended", banner);
   notifyDesktop("Arsenal session ended", reason);
 }
 
@@ -445,7 +503,8 @@ function sessionSummary(run) {
     `Signed-in user: ${run.user}\n` +
     `Time active: ${Math.floor(seconds / 60)} min ${seconds % 60} s\n` +
     `Attempts: ${run.checks}\n` +
-    `Failures: ${run.refused}`
+    `Failures: ${run.refused}\n` +
+    `Exchange closed: ${run.closed}`
   );
 }
 
@@ -466,10 +525,11 @@ function notifyDesktop(title, message) {
 
 // Plays the "win" or the "ended" ring. The service worker plays it, so the
 // sound does not depend on the page and outlasts a move to the basket page.
-function playRing(kind) {
+function playRing(kind, banner) {
   askWorker({ action: "ring", kind }).then((answer) => {
     if (!answer.ok) {
       console.warn(`Arsenal extension: the "${kind}" ring could not be played`, answer.error);
+      banner.note(`The ${kind} ring could not be played: ${answer.error}`);
     }
   });
 }
@@ -499,7 +559,9 @@ function createBanner(run) {
     "border-radius:12px;font:26px/1.35 system-ui,sans-serif;color:#fff;background:#1f2937;" +
     "box-shadow:0 6px 24px rgba(0,0,0,.4)";
   const text = document.createElement("div");
-  // The monitor: time active and the count of accepted and refused searches.
+  text.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
+  // The monitor: time active and the count of accepted, refused, and closed
+  // searches.
   const monitor = document.createElement("div");
   monitor.id = "arsenal-extension-monitor";
   monitor.style.cssText =
@@ -510,7 +572,8 @@ function createBanner(run) {
     const clock =
       (seconds >= 3600 ? `${Math.floor(seconds / 3600)}:` : "") +
       `${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-    monitor.textContent = `Active ${clock} · Accepted ${run.accepted} · Refused ${run.refused}`;
+    monitor.textContent =
+      `Active ${clock} · Accepted ${run.accepted} · Refused ${run.refused} · Closed ${run.closed}`;
   };
   showMonitor();
   const monitorTimer = window.setInterval(showMonitor, 1000);

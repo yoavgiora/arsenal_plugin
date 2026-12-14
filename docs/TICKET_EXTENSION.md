@@ -68,6 +68,11 @@ and tells you so that you can check out.
   check: the service worker reloads the ticket page, waits 30 seconds,
   and starts a second run with the ticket count and email address from
   the prompts. A session does this once.
+- **Closed exchange**: the site's answer to a ticket exchange search
+  when the club has switched the exchange off for the game. It is a
+  normal answer, not a refusal. Whether it counts against the
+  allowance is not known. The answer seen on 2026-12-14 was
+  `{"success":false,"errors":["Resale mode TicketExchange is disabled for resale for this event 3984."]}`.
 - **Refusal rest**: the 60-second wait the search loop takes after the
   first refused check of each run.
 - **Page flow**: the script the service worker injects into the ticket
@@ -75,7 +80,8 @@ and tells you so that you can check out.
 - **Banner**: the large box the page flow shows at the top of the
   ticket page, with the run's state, the monitor, and a Stop button.
 - **Monitor**: the line in the banner that shows how long the session
-  has been active and how many checks the site accepted and refused.
+  has been active and how many checks the site accepted, refused, and
+  answered with a closed exchange.
 - **Desktop notice**: a notification from Chrome that stays on screen
   until you dismiss it.
 - **Ring**: a short tune the service worker plays when a session
@@ -315,8 +321,10 @@ The design rests on these decisions:
   the session, ends the session with a loud stop. When the tab is not
   on the ticket page 30 seconds after the reload, the site has moved
   it to the waiting room (P11): the service worker ends the session
-  with a loud stop of its own, without a banner, because no page flow
-  is left. A refusal of any other request ends the run at once.
+  with a loud stop of its own, because no page flow is left. It shows
+  the red banner in the tab when the tab is on the ticketing site;
+  the waiting room gets no banner. A refusal of any other request
+  ends the run at once.
 - **The rings play in a page of the extension** (2026-12-13). The
   service worker opens an offscreen document, a page of the extension
   that is not shown, which plays the ring and closes itself. Chrome
@@ -328,12 +336,12 @@ The design rests on these decisions:
   basket, and end asked for earlier that day). The email names the
   signed-in user, read from the page's account menu as the first name
   and the membership number, and closes with the session's time
-  active, attempts, and failures. A session that ends without tickets
-  sends nothing: the ended ring, the red banner, and the desktop
-  notice tell you.
+  active, attempts, failures, and closed exchange answers. A session
+  that ends without tickets sends nothing: the ended ring, the red
+  banner, and the desktop notice tell you.
 - **The banner carries a monitor** (2026-12-13, your request). It
   shows the time the session has been active and the number of
-  accepted and refused checks, it carries on over a reload and
+  accepted, refused, and closed checks, it carries on over a reload and
   restart, and it keeps its last values when the session ends. The
   banner is large enough to read from across a room: up to 860 pixels
   wide, with 26-pixel text and a 34-pixel monitor.
@@ -341,6 +349,20 @@ The design rests on these decisions:
   request that fails on the network or with a server error is sent
   again up to three times with a growing wait. After that the run ends
   with a loud stop.
+- **A closed exchange waits a minute; the fourth ends the session**
+  (2026-12-14, your decision). The club closed the exchange for event
+  3984 between 08:29 and 08:45 that morning while the regular sale
+  stayed open. After each closed exchange answer the search loop waits
+  60 seconds and searches again, and the banner says so with the
+  count. The fourth closed exchange answer of a session, about three
+  minutes after the first, ends it with a loud stop. The count carries
+  over a reload and restart, and the monitor and the email show it.
+- **Every stop reason is on the red banner** (2026-12-14, your
+  request). A stop names the request the site refused or answered
+  wrongly and quotes the start of the answer. A failure of the
+  service worker, when it starts a run from the toolbar or after a
+  reload, shows the same red banner in the tab and raises a desktop
+  notice. A ring that could not be played is noted under the reason.
 - **A session starts only on a click.** The extension declares no
   script that loads with the page. It holds a standing permission for
   the ticketing site for one purpose: to start the run again in the
@@ -515,6 +537,8 @@ The settings are constants at the top of `content_arsenal.js`.
 |---|---|---|
 | `PAUSE_MS` | 13 seconds | The pause |
 | `REFUSAL_REST_MS` | 60 seconds | The refusal rest |
+| `CLOSED_REST_MS` | 60 seconds | The wait after a closed exchange answer |
+| `CLOSED_ALLOWED` | 4 | Closed exchange answers in a session; the last one ends it |
 | `REFUSALS_ALLOWED` | 1 | Refused checks the run rests after, counted from the last reload; the next one reloads the page or ends the session |
 | `RELOADS_ALLOWED` | 1 | Times a session reloads the page and restarts |
 | `RESTART_WAIT_MS`, in `background.js` | 30 seconds | The wait between the reload and the restart |
@@ -611,7 +635,7 @@ app's `/exec` address:
 | `secret` | The shared secret |
 | `to` | The address from the prompts |
 | `subject` | `Arsenal tickets in basket`, followed by the signed-in user |
-| `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the attempts (searches sent), and the failures (searches refused) |
+| `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the attempts (searches sent), the failures (searches refused), and the closed exchange answers |
 
 A request that fails in transit, or with a server error, is sent again
 up to twice with a growing wait. The web app answers `{"ok": true}`

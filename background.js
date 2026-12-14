@@ -132,6 +132,34 @@ async function restartRun(pending) {
   console.error("Arsenal extension: the run stopped.", reason);
   playRing("ended");
   notify("Arsenal session ended", reason);
+  await showStopOnPage(pending.tabId, reason);
+}
+
+// Shows a failure of the service worker in the tab as a red banner, the same
+// box the page flow shows when a run stops, so that every reason is read on
+// the ticket page. A tab the extension may not write to, such as the site's
+// waiting room, keeps only the console line and the desktop notice.
+async function showStopOnPage(tabId, reason) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [reason],
+      func: (message) => {
+        document.getElementById("arsenal-extension-banner")?.remove();
+        const box = document.createElement("div");
+        box.id = "arsenal-extension-banner";
+        box.style.cssText =
+          "position:fixed;top:12px;right:12px;z-index:2147483647;box-sizing:border-box;" +
+          "width:min(860px,calc(100vw - 24px));padding:24px 28px;white-space:pre-wrap;" +
+          "border-radius:12px;font:26px/1.35 system-ui,sans-serif;color:#fff;background:#b91c1c;" +
+          "box-shadow:0 6px 24px rgba(0,0,0,.4)";
+        box.textContent = `Arsenal extension: the run stopped. ${message}`;
+        document.documentElement.append(box);
+      },
+    });
+  } catch (error) {
+    console.error("Arsenal extension: the reason could not be shown on the page", error);
+  }
 }
 
 function isTicketPage(url, eventId) {
@@ -204,10 +232,23 @@ async function sendEmail({ email, subject, body }) {
   return { ok: false, error: lastError };
 }
 
+// A failure anywhere in a start from the toolbar is shown on the page, and
+// as a desktop notice when the page cannot show it.
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id) {
     return;
   }
+  try {
+    await startFromToolbar(tab);
+  } catch (error) {
+    const reason = `The run could not be started: ${error?.message ?? error}`;
+    console.error("Arsenal extension: the run stopped.", reason);
+    notify("Arsenal session did not start", reason);
+    await showStopOnPage(tab.id, reason);
+  }
+});
+
+async function startFromToolbar(tab) {
   // A start by hand replaces a restart that is still waiting for this tab.
   await chrome.alarms.clear(RESTART_PREFIX + tab.id);
   await chrome.storage.session.remove(RESTART_PREFIX + tab.id);
@@ -256,7 +297,7 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 
   await startRun(tab.id, ticketCount, email, null);
-});
+}
 
 // The reason the email web app gave for not sending, or null when it sent.
 // An answer that is not the app's JSON means the address is not the app.
