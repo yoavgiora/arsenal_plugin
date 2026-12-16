@@ -62,6 +62,7 @@ async function startSession(session) {
 async function endSession(session) {
   sessions.delete(session.tabId);
   keepAwakeWhileSessionsRun();
+  showOnToolbarIcon(session.tabId, TOOLBAR.none);
   await forgetSession(session);
 }
 
@@ -123,6 +124,7 @@ async function reportLostSessions() {
     const ring = await playRing("ended");
     notify("Arsenal session lost", reason);
     await showStopOnPage(lost.tabId, reason, lost.totals, ring.ok ? "" : `The ended ring could not be played: ${ring.error}`);
+    showOnToolbarIcon(lost.tabId, TOOLBAR.none);
     await chrome.storage.session.remove(key);
   }
 }
@@ -171,6 +173,44 @@ async function askEmail(tabId, page) {
   return emailInjection?.result || null;
 }
 
+// ------------------------------------------------------- the toolbar icon
+
+// What the toolbar icon shows for a tab during a session: a short badge and
+// the text shown when you point at the icon. The icon is the only place the
+// extension shows anything while the tab is in the waiting room, where it
+// injects nothing.
+const TOOLBAR = {
+  none: null,
+  searching: { text: "ON", color: "#15803d", title: "Arsenal: searching for tickets in this tab" },
+  waitingRoom: {
+    text: "CLICK",
+    color: "#6b7280",
+    title: 'Arsenal: waiting for you to click "Join waiting Room" in the site\'s waiting room',
+  },
+};
+const toolbarShown = new Map();
+
+function showOnToolbarIcon(tabId, state) {
+  if (state) {
+    toolbarShown.set(tabId, state);
+  } else {
+    toolbarShown.delete(tabId);
+  }
+  reapplyToolbarIcon(tabId);
+}
+
+// Sets the tab's badge and title from what it should show; a failure, such
+// as a tab that is already closed, is logged.
+function reapplyToolbarIcon(tabId) {
+  const state = toolbarShown.get(tabId) ?? null;
+  const title = state?.title ?? chrome.runtime.getManifest().action.default_title;
+  Promise.all([
+    chrome.action.setBadgeText({ tabId, text: state?.text ?? "" }),
+    state ? chrome.action.setBadgeBackgroundColor({ tabId, color: state.color }) : null,
+    chrome.action.setTitle({ tabId, title }),
+  ]).catch((error) => console.warn("Arsenal extension: the toolbar icon could not be updated", error?.message ?? error));
+}
+
 // ------------------------------------------------------- notices and rings
 
 function notify(title, message, id) {
@@ -188,7 +228,7 @@ function notify(title, message, id) {
   }
 }
 
-// Plays the "win", "ended", or "rejoin" ring in an offscreen document: a page
+// Plays the "win" or "ended" ring in an offscreen document: a page
 // of the extension that Chrome lets play sound without a click, and that goes
 // on playing while the ticket tab moves to another page. The document plays
 // the ring named in its address and closes itself.

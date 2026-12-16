@@ -19,6 +19,7 @@ const PLACE = {
   botCheck: "the waiting room's bot check",
   queue: "the waiting room",
   signInCallback: "the sign-in callback",
+  signOut: "the site's sign-out step",
   loginPage: "the sign-in page",
   unknown: "a page the extension does not know",
 };
@@ -86,6 +87,9 @@ chrome.webNavigation.onCommitted.addListener((details) => {
   if (place === PLACE.botCheck || place === PLACE.queue) {
     tab.passedWaitingRoom = true;
   }
+  // Chrome does not say that a tab's badge outlives a new page, so it is set
+  // again on every page the tab commits to.
+  reapplyToolbarIcon(details.tabId);
   if (session.run && details.documentId !== session.run.documentId && !tab.leftRunPage) {
     if (!session.forgotten) {
       console.warn(`Arsenal extension: tab ${details.tabId} left the run's page for ${pageAddress(details.url)}`);
@@ -246,11 +250,12 @@ function nextLoadedPage(session) {
   });
 }
 
-// Waits until the tab commits to a page that is not `place`.
-function waitUntilTabLeaves(session, place) {
+// Waits until the tab commits to a page outside the waiting room, any page
+// of hd-queue.eticketing.co.uk.
+function waitUntilTabLeavesWaitingRoom(session) {
   return waitUntil(session, () => {
     throwIfSessionOver(session);
-    return placeOf(session.tab.page.url, session.eventId) !== place;
+    return hostOf(session.tab.page.url) !== WAITING_ROOM_HOST;
   });
 }
 
@@ -469,6 +474,12 @@ function placeOf(url, eventId) {
   }
   if (host === SIGN_IN_HOST && /\/connect\/authorize/i.test(path)) {
     return PLACE.signInCallback;
+  }
+  // After the queue the site signs the visitor out by itself and moves on to
+  // its home page (seen live 2026-12-16 11:01:13, and in the home page's
+  // "PublishLogoutDataLayer" address on 2026-12-15).
+  if (host === SIGN_IN_HOST && /\/Account\/Logout/i.test(path)) {
+    return PLACE.signOut;
   }
   if (host !== TICKET_HOST) {
     return PLACE.unknown;

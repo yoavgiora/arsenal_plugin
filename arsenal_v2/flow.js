@@ -15,16 +15,14 @@
 // defined in docs/TICKET_EXTENSION.md.
 
 const PAUSE_MS = 13 * 1000;         // the pause: from a check's answer to the next check; never refused (2026-12-13)
-const REFUSAL_REST_MS = 60 * 1000;  // the refusal rest after a run's first refused check
-const REFUSALS_ALLOWED = 1;         // refused checks a run rests after; the next one reloads or ends the session
-const RELOADS_ALLOWED = 1;          // reloads and restarts in each entry; a re-entry starts the count again
 const CLOSED_REST_MS = 60 * 1000;   // the wait after a closed exchange answer
 const CLOSED_ALLOWED = 4;           // closed exchange answers in a session; the last one ends it
 const RETURNS_ALLOWED = 3;          // times in a row the home page shows up after navigateToTicketPage
-const BOT_CHECK_RING_MS = 60 * 1000; // how often the rejoin ring plays again while the tab is on the bot check
 const BASKET_PAGE = `https://${TICKET_HOST}/arsenal/Checkout/Basket`;
 const EXCHANGE_TOGGLE_LABEL = "Include Tickets Posted on Ticket Exchange";
 // Requests that fail in transit are sent again 3 times: TRANSIENT_RETRIES in page_steps.js.
+// A refused check reloads the page at once; a refused first check after that
+// reload ends the session (2026-12-16): see reloadOrStopAfterRefusal.
 
 // ============================================================== the session
 
@@ -112,8 +110,8 @@ async function searchUntilTickets(session, documentId, howBack) {
       throw new LoudStop(`The page's "${EXCHANGE_TOGGLE_LABEL}" toggle was switched off during the run.`);
     }
     if (answer.refused) {
-      if (await restOrReloadAfterRefusal(session, answer)) return { reload: true };
-      continue;
+      await reloadOrStopAfterRefusal(session, answer);  // no probing on: the entry is most likely gone
+      return { reload: true };
     }
     if (answer.closed) {
       await waitWhileExchangeClosed(session, answer);
@@ -134,9 +132,10 @@ async function searchUntilTickets(session, documentId, howBack) {
 // The start of every run: banner, exchange toggle, the pause after a
 // return, and the basket count to compare with at the end.
 async function startRun(session, documentId, howBack) {
-  session.run = { documentId, refused: 0, basketBefore: null, user: null, game: null };
+  session.run = { documentId, basketBefore: null, user: null, game: null };
   session.tab.runDocumentId = documentId;
   session.tab.leftRunPage = null;
+  showOnToolbarIcon(session.tabId, TOOLBAR.searching); // "ON" on the toolbar icon while the run lasts
   if (howBack) {
     console.log(`Arsenal extension: starting a new run in tab ${session.tabId}. ${howBack}`);
   }
@@ -199,48 +198,38 @@ async function checkAndTakeTickets(session) {
   totals.checks += 1;
   if (answer.refused) {
     totals.refused += 1;
-    session.run.refused += 1;
     console.warn(`Arsenal extension: check ${totals.checks} refused with status ${answer.refused}`);
   } else if (answer.closed) {
     totals.closed += 1;
+    session.reloadedAfterRefusal = false;
     console.warn(`Arsenal extension: check ${totals.checks} found the ticket exchange closed: ${answer.closed}`);
   } else {
     totals.accepted += 1;
+    session.reloadedAfterRefusal = false;
   }
   await rememberSession(session);
   return answer;
 }
 
-// A refused check: the first of the run rests; the next one reloads the page
-// once in each entry; after that the session ends (R8). Returns true when the
-// page is to be reloaded.
-async function restOrReloadAfterRefusal(session, { refused: status, waitFrom }) {
+// A refused check. The site refuses once your entry has expired, and probing
+// on does not bring it back, so the page is reloaded at once: the reload
+// lands on the waiting room when the entry is gone, and on the ticket page
+// when it is not (2026-12-16, your decision). When the first check after such
+// a reload is refused too, the session ends (R8). Returns when the page is to
+// be reloaded.
+async function reloadOrStopAfterRefusal(session, { refused: status }) {
   const check = session.totals.checks;
-  const canReload = session.totals.reloads < RELOADS_ALLOWED;
-
-  if (session.run.refused <= REFUSALS_ALLOWED) {
-    await showOnBanner(
-      session,
-      `The site refused check ${check} (status ${status}). Resting ${REFUSAL_REST_MS / 1000} seconds; ` +
-        `the next refusal ${canReload ? "reloads the page." : "ends the run."}`,
+  if (session.reloadedAfterRefusal) {
+    throw new LoudStop(
+      `The ticketing site refused check ${check} (status ${status}), the first check after the page was ` +
+        "reloaded for a refusal. Reload the ticket page, join the waiting room if the site asks, and start again.",
     );
-    await waitInRun(session, REFUSAL_REST_MS, waitFrom); // the refusal rest: 60 seconds from the answer
-    return false;
   }
-  if (canReload) {
-    session.totals.reloads += 1;
-    await rememberSession(session);
-    await showOnBanner(
-      session,
-      `The site refused check ${check} too (status ${status}). ` +
-        "Reloading the page; a new run starts when the ticket page has loaded again.",
-    );
-    return true;
-  }
-  throw new LoudStop(
-    `The ticketing site refused ${session.totals.refused} searches (status ${status}), ` +
-      "and reloading the page did not help. Your entry to the site has most likely expired: " +
-      "reload the ticket page, join the waiting room, and start again.",
+  session.reloadedAfterRefusal = true;
+  await showOnBanner(
+    session,
+    `The site refused check ${check} (status ${status}). ` +
+      "Reloading the page; a new run starts when the ticket page has loaded again.",
   );
 }
 
@@ -269,19 +258,22 @@ async function waitWhileExchangeClosed(session, { closed: reason, waitFrom }) {
 async function comeBackToTicketPage(session, outcome) {
   session.stopsRing = true;
   let ticketPageOpenings = 0;
+  let rangForClick = false;
 
   for (;;) {
     const page = await nextLoadedPage(session);        // wait for the tab to finish loading a page
     const place = placeOf(page.url, session.eventId);
 
+    if (place === PLACE.botCheck || place === PLACE.queue) {
+      await waitForPersonInWaitingRoom(session, { ring: !rangForClick });
+      rangForClick = true;                             // one sound for one return
+      continue;
+    }
+    showOnToolbarIcon(session.tabId, TOOLBAR.none);    // out of the waiting room
     if (place === PLACE.ticketPage) {
       return { documentId: page.documentId, howBack: howTabCameBack(session, outcome) };
     }
-    if (place === PLACE.botCheck) {
-      await waitForPersonAtBotCheck(session);
-      continue;
-    }
-    if (place === PLACE.queue || place === PLACE.signInCallback) {
+    if (place === PLACE.signInCallback || place === PLACE.signOut) {
       console.log(`Arsenal extension: tab ${session.tabId} is on ${place}; waiting for the site to move it on.`);
       continue;
     }
@@ -315,25 +307,30 @@ async function comeBackToTicketPage(session, outcome) {
 // person is present (Queue-it's challenge type "botdeflector"), and a click
 // from the extension would defeat that check, which R7 of
 // docs/TICKET_EXTENSION.md rules out. So the click stays with you: the
-// extension only reads the tab's address, plays the rejoin ring, raises a
-// desktop notice, and plays the ring again every minute while the tab stays on
-// the page. It injects nothing into the waiting room.
-async function waitForPersonAtBotCheck(session) {
-  console.warn(`Arsenal extension: tab ${session.tabId} is on the bot check; waiting for your click.`);
-  const noticeId = `arsenal-bot-check:${session.tabId}`;
+// extension only reads the tab's address, plays the ended ring once, raises a
+// desktop notice that stays until the tab leaves the waiting room, and shows
+// CLICK on its toolbar icon. It injects nothing into the waiting room.
+//
+// Queue-it shows the button on more than one address, so every page of the
+// waiting room, the queue included, is treated as one place here: the wait
+// lasts until the tab leaves hd-queue.eticketing.co.uk.
+async function waitForPersonInWaitingRoom(session, { ring }) {
+  console.warn(`Arsenal extension: tab ${session.tabId} is in the waiting room; waiting for your click.`);
+  const noticeId = `arsenal-waiting-room:${session.tabId}`;
+  showOnToolbarIcon(session.tabId, TOOLBAR.waitingRoom);
   notify(
     'Arsenal: click "Join waiting Room"',
-    "The ticketing site sent the tab to its waiting room, which first asks whether you are a person. " +
-      'Click "Join waiting Room" in the tab yourself; the extension never does. The search resumes by ' +
-      "itself when the site lets you back in. To end the session instead, click the extension's icon.",
+    "The ticketing site sent the tab to its waiting room. When it shows \"Join waiting Room\", click it " +
+      "yourself; the extension never does. The search resumes by itself when the site lets you back in. " +
+      "To end the session instead, click the extension's icon.",
     noticeId,
   );
-  await playRing("rejoin");
-  const ringAgain = setInterval(() => playRing("rejoin"), BOT_CHECK_RING_MS);
+  if (ring) {
+    playRing("ended");                                 // one sound, once
+  }
   try {
-    await waitUntilTabLeaves(session, PLACE.botCheck); // your click moves the tab on
+    await waitUntilTabLeavesWaitingRoom(session);      // your click, then the queue, move the tab on
   } finally {
-    clearInterval(ringAgain);
     chrome.notifications.clear(noticeId);
   }
 }
@@ -359,16 +356,16 @@ async function reloadTicketPage(session) {
 }
 
 // How the tab came back, for the banner. A return through the waiting room is
-// a re-entry, which starts the count of reloads again.
+// a re-entry, which starts the refusal rule again.
 function howTabCameBack(session, outcome) {
   const totals = session.totals;
   let howBack;
   if (session.tab.passedWaitingRoom) {
     totals.reentries += 1;
-    totals.reloads = 0;
+    session.reloadedAfterRefusal = false;
     howBack = `Back from the site's waiting room: re-entry ${totals.reentries}.`;
   } else if (outcome.reload) {
-    howBack = "The page was reloaded after two refused checks.";
+    howBack = "The page was reloaded after a refused check.";
   } else {
     howBack = "The ticket page was loaded again during the run.";
   }
@@ -471,8 +468,11 @@ function newSession(tabId, page, ticketCount, email) {
     ticketCount,
     email,
     eventId: eventIdOf(page.url),
-    totals: { startedAt: Date.now(), checks: 0, accepted: 0, refused: 0, closed: 0, reloads: 0, reentries: 0 },
-    // The active run: its page, its refused checks, the basket count at its
+    totals: { startedAt: Date.now(), checks: 0, accepted: 0, refused: 0, closed: 0, reentries: 0 },
+    // True from a reload for a refused check until a check is answered; a
+    // refusal then ends the session. A re-entry clears it.
+    reloadedAfterRefusal: false,
+    // The active run: its page, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.
     run: null,
     // Whether a stop rings and raises a notice: false until the first run has

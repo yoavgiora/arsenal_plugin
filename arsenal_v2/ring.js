@@ -2,10 +2,11 @@
 // the ring's name in the address (ring.html?ring=win); it plays that ring and
 // closes itself when the last note has ended.
 
-// The three rings, told apart by ear: a quick rising chime when the tickets
-// are in the basket, a slow falling buzz when the session ends without
-// tickets, and a fast high trill, like a phone, when the waiting room's bot
-// check needs your click on "Join waiting Room".
+// The two rings, told apart by ear: a quick rising chime when the tickets
+// are in the basket, and a slow falling buzz when the session ends without
+// tickets or the waiting room needs your click on "Join waiting Room". Until
+// 2026-12-16 a third ring, a fast high trill, asked for that click; you chose
+// one sound for it (2026-12-16).
 // The notes, in hertz, play one after the other; the phrase plays `rounds`
 // times with a gap between rounds.
 const RINGS = {
@@ -24,14 +25,6 @@ const RINGS = {
     gapSeconds: 0.4,
     rounds: 2,
     volume: 0.3,
-  },
-  rejoin: {
-    wave: "square",
-    notes: [1318.51, 987.77, 1318.51, 987.77, 1318.51, 987.77],
-    noteSeconds: 0.08,
-    gapSeconds: 0.35,
-    rounds: 4,
-    volume: 0.25,
   },
 };
 

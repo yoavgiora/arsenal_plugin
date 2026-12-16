@@ -99,17 +99,16 @@ searches on.
   worker keeps the session's ticket count, email address, game, and
   totals, so that a new run carries on where the last one stopped. The
   monitor and the email count over the session.
-- **Reload and restart**: what a run does at its second refused check:
-  the service worker reloads the ticket page and, when the page has
-  loaded again, starts a new run with the ticket count and email
-  address from the prompts. A session does this once in each entry.
+- **Reload and restart**: what a run does at a refused check: the
+  service worker reloads the ticket page at once and, when the page
+  has loaded again, starts a new run with the ticket count and email
+  address from the prompts. The reload lands on the waiting room when
+  your entry has expired.
 - **Closed exchange**: the site's answer to a ticket exchange search
   when the club has switched the exchange off for the game. It is a
   normal answer, not a refusal. Whether it counts against the
   allowance is not known. The answer seen on 2026-12-14 was
   `{"success":false,"errors":["Resale mode TicketExchange is disabled for resale for this event 3984."]}`.
-- **Refusal rest**: the 60-second wait the search loop takes after the
-  first refused check of each run.
 - **Bump**: the tab leaving the ticket page during a run, other than to
   the basket at the end. The site moves it, most often to the waiting
   room when your entry is over, or a reload and restart lands there. A
@@ -123,8 +122,8 @@ searches on.
   the session's ticket count, email address, and totals. No prompts
   open.
 - **Re-entry**: a resume after the tab passed through the waiting
-  room. A re-entry starts the refusal count afresh: the new run gets
-  the refusal rest and the reload and restart again.
+  room. A re-entry starts the refusal rule afresh: a refused check
+  reloads the page again.
 - **Banner**: the large box the page steps show at the top of the
   ticket page, with the run's state, the monitor, and a Stop button.
 - **Monitor**: the line in the banner that shows how long the session
@@ -133,11 +132,16 @@ searches on.
   made.
 - **Desktop notice**: a notification from Chrome that stays on screen
   until you dismiss it.
+- **Badge**: the short text on the extension's toolbar icon for the
+  session's tab: **ON** while a run searches, **CLICK** while the tab
+  is in the waiting room, none otherwise. Pointing at the icon shows a
+  line that says the same. It is the only thing the extension shows
+  while the tab is in the waiting room.
 - **Ring**: a short tune the service worker plays. The win ring, a
   quick rising chime, means tickets are in the basket. The ended ring,
-  a slow falling buzz, means the session ended without tickets. The
-  rejoin ring, a fast high trill like a phone, means the bot check is
-  waiting for your click.
+  a slow falling buzz, means the session ended without tickets, or,
+  once, that the waiting room needs your click. Until 2026-12-16 a
+  third ring, the rejoin ring, a fast high trill, asked for that click.
 - **Loud stop**: what happens when a session ends without tickets:
   the banner turns red and gives the reason, the ended ring plays, and
   a desktop notice carries the same reason. No email is sent.
@@ -251,10 +255,11 @@ open. P11 was answered on 2026-12-15.
   visitors, and it never checks out or pays. It never clicks, fills, or
   runs a script in the waiting room: the bot check is yours to pass.
 - **R8. Refusals are kept to the minimum.** The pace is one the site
-  does not refuse. A refused check gets one long rest, the next one
-  a reload and restart, and after that reload the second refused
-  check ends the session: at most four refusals in each entry. Answers
-  P8 and P11.
+  does not refuse. A refused check is not followed by another search
+  on the same page: it reloads the page at once. When the ticket page
+  comes back from that reload and its first check is refused too, the
+  session ends: at most two refusals in each entry. Answers P8 and
+  P11.
 - **R9. Seats that cannot be put in the basket are given back.**
   A lock that the extension cannot use is released at once.
 - **R10. A session survives the waiting room.** After a bump, the
@@ -280,9 +285,9 @@ The allowance is not published; it was measured on 2026-12-13 at about
 5 searches a minute. The pace is the pause, set to 13 seconds in
 `flow.js`, which is about 4.5 checks a minute. Your entry
 lasts between about 10 and 30 minutes (P11); after it the site refuses
-every search, the reload at the second refusal or the site itself moves
+every search, the reload at the first refusal or the site itself moves
 the tab to the waiting room, and the return brings the tab back. Each
-entry gets its own count of refusals. When the sign-in lapses during a
+entry gets its own refusal rule. When the sign-in lapses during a
 run, the next answer is a page in place of data, and the run ends with
 a loud stop; when the tab lands on the Login page during a return, the
 session ends with a loud stop that says the sign-in lapsed.
@@ -313,7 +318,7 @@ the basket is unaffected.
 | Search loop | 1 search for each check; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
 | Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer | The number of areas someone else took first |
 | End with tickets | 1 email request, sent again up to twice when it fails in transit | Nothing, fixed |
-| Reload and restart | 1 reload of the ticket page, then a resume | Nothing, fixed; once in each entry |
+| Reload and restart | 1 reload of the ticket page, then a resume | The number of refused checks: one reload each, and a refusal right after a reload ends the session |
 | Return | 1 load of the ticket page each time the site shows its home page, at most 3 in a row; the waiting room and the sign-in callback are loaded by the site | The number of bumps |
 | Resume | 1 basket count, then the search loop | The number of reloads and returns |
 
@@ -385,7 +390,7 @@ loading an address in the tab:
 | Release a lock (`sendReleaseLocksRequest`) | `DELETE EDP/BestAvailable/PurgeLocks`: give back the seats held for you, after a partial lock or a refused basket request |
 | Basket timer (`sendBasketTimerRequest`) | `POST Checkout/BasketTimer/RedesignSummaryTimer`: how long the basket holds the tickets, for the email |
 | Open the ticket page (`navigateToTicketPage`) | `https://www.eticketing.co.uk/arsenal/EDP/Event/Index/` and the session's event number, loaded in the tab: the address the home page's **Find Tickets** link points to. The site completes its own sign-in callback on the way |
-| Reload and restart (`reloadTicketPage`) | The ticket page, reloaded by Chrome, at the second refused check of a run |
+| Reload and restart (`reloadTicketPage`) | The ticket page, reloaded by Chrome, at a refused check |
 | Open the basket page (`openBasketPage`) | `https://www.eticketing.co.uk/arsenal/Checkout/Basket`, loaded by the page itself once tickets are in the basket and the email is sent; by Chrome when the page is gone |
 
 Because the event number comes from the page you started on, a return
@@ -406,9 +411,11 @@ step waits for a page of the tab to finish loading, and the service
 worker reads its address and acts:
 
 - **The game's ticket page:** resume.
-- **The bot check:** play the rejoin ring, raise a desktop notice that
-  asks you to click **Join waiting Room**, and wait for your click.
-- **The waiting room's queue, or the sign-in callback:** wait for the
+- **Any page of the waiting room, the bot check or the queue:** play
+  the ended ring once, raise a desktop notice that asks you to click
+  **Join waiting Room**, show **CLICK** on the toolbar icon, and wait
+  until the tab leaves the waiting room.
+- **The sign-in callback, or the site's sign-out step:** wait for the
   site to move the tab on.
 - **The home page:** open the game's ticket page.
 - **The Login page:** end the session with a loud stop that says the
@@ -450,24 +457,30 @@ The design rests on these decisions:
   search. Since 2026-12-16 the next search starts from the service
   worker, so the time a reply takes from the page to the service worker
   and the time Chrome takes to start the next call into the page are
-  added to each pause; they have not been measured yet. A search every 13
+  added to each pause. In the live test of 2026-12-16 the checks came
+  13.3 seconds apart, so they add about 0.3 seconds. A search every 13
   seconds was never refused in the measurements, and a faster pace
   gains nothing: at 8 and at 10 seconds the site still accepted about
   5 a minute. A burst at the start is not used either; after a burst
   of 6 the site refused every search for the next minute.
-- **A refusal gets one rest, the next a reload and restart, and two
-  more end the session** (R8, your decisions of 2026-12-13; the reload
-  was added that evening, after sessions ended on two refusals a few
-  minutes in, long before the entry expired). After a refused check
-  the run waits the refusal rest of 60 seconds. At the next refused
-  check, whenever it comes, the service worker reloads the tab and
-  resumes when the ticket page has loaded again. The resumed run rests once more
-  after a refused check, and its second refused check, the fourth of
-  the entry, ends the session with a loud stop. When the reload lands
-  in the waiting room, the return takes over. Until 2026-12-15 the
-  service worker waited 30 seconds after the reload and ended the
-  session when the tab was not on the ticket page by then. A refusal
-  of any other request ends the run at once.
+- **A refused check reloads the page at once; a refusal right after
+  that reload ends the session** (R8, 2026-12-16, your decision:
+  "probing after the screen changed isn't necessary"). In the live
+  test of 2026-12-16 the entry expired about 30 minutes in; the run
+  then rested 60 seconds and searched again, was refused again, and
+  only then reloaded into the waiting room. The site refuses once the
+  entry is gone, so the service worker now reloads the tab at the
+  first refused check, with no rest and no other search. The reload
+  lands on the waiting room when the entry has expired, and the return
+  takes over. When it lands on the ticket page instead, the run
+  resumes after one pause; when the first check of that run is refused
+  too, the session ends with a loud stop. A check the site answers
+  clears this, so a later refusal reloads again. A refusal of any other
+  request ends the run at once. Before 2026-12-16 a refused check got a
+  60-second rest, the next one the reload, and the fourth of the entry
+  ended the session (your decisions of 2026-12-13); until 2026-12-15
+  the service worker also waited 30 seconds after the reload and ended
+  the session when the tab was not on the ticket page by then.
 - **A session survives the waiting room** (2026-12-15, your decision).
   A bump, whether the site moves the tab during a run or the reload
   and restart lands in the waiting room, leads into the return, and
@@ -481,15 +494,24 @@ The design rests on these decisions:
   page is the site's check that a person is present, and a click from
   the extension would defeat it, which R7 rules out. The extension
   injects nothing into the waiting room and holds no permission for
-  it. It plays the rejoin ring and raises a desktop notice, and plays
-  the ring again every minute while the tab stays on the bot check.
+  it.
+- **One sound and a badge in the waiting room** (2026-12-16, your
+  decision). When the tab reaches the waiting room, the ended ring
+  plays once, and a desktop notice asks you to click **Join waiting
+  Room**; it stays until the tab leaves the waiting room. The toolbar
+  icon shows **CLICK** for the whole time the tab is on any page of
+  `hd-queue.eticketing.co.uk`, and **ON** while a run searches. In the
+  live test the button showed on a second waiting room page, which the
+  extension took for the queue, so every page of the waiting room now
+  counts as one place. Until 2026-12-16 a rejoin ring, a fast high
+  trill, played at the bot check and again every minute.
 - **The return waits on the tab, not on a timer** (2026-12-15). Each
   step starts when a page of the tab has finished loading. The resumed
   run waits one pause before its first request, because the ticket
   page sends its own search as it loads.
-- **Each entry has its own count of refusals** (2026-12-15, your
-  decision). A re-entry gets the refusal rest and the reload and
-  restart again; the monitor's totals carry on.
+- **Each entry has its own refusal rule** (2026-12-15, your
+  decision). After a re-entry a refused check reloads the page again;
+  the monitor's totals carry on.
 - **A page the extension does not know ends the session** (2026-12-15,
   your decision). The return handles only the pages listed above. The
   Login page, a captcha, an error page, or another game's page ends the
@@ -656,7 +678,7 @@ flowchart LR
 
   SEARCH -->|tickets| LOCK[Lock seats]:::page --> ADD[Add to basket]:::page --> CONFIRM[Confirm basket]:::page --> TELL[Tell you]:::worker --> APP[Email web app]:::ext
 
-  PAUSE -.->|2nd refusal| RELOAD[Reload and restart]:::worker
+  SEARCH -.->|refusal| RELOAD[Reload and restart]:::worker
   RELOAD -.-> LOADED
   SEARCH -.->|bump| LOADED
 
@@ -672,15 +694,15 @@ flowchart LR
   LOADED -.->|ticket page| RESUME[Resume]:::worker
   RESUME -.->|again| SEARCH
   LOADED -.->|Login or other| STOP[Loud stop]:::worker
-  PAUSE -.->|4th refusal| STOP
+  SEARCH -.->|refusal after reload| STOP
 
   click ICON callback "You click the extension's icon on the ticket page; this starts a session and its first run"
   click ASK callback "The service worker asks for the ticket count, 1 or 2, and the email address, and keeps both for the session"
   click SEARCH callback "One check: a search of the ticket exchange for the wanted quantity; when it lists tickets, the lock, basket, and count follow in the same call into the page"
-  click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer; 60 seconds after a refused check, once before the reload and once after it, in each entry"
-  click RELOAD callback "At the second refused check the service worker reloads the tab; what the tab loads decides what follows"
+  click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer"
+  click RELOAD callback "At a refused check the service worker reloads the tab at once; what the tab loads decides what follows"
   click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it"
-  click BOT callback "Queue-it's check that a person is present: the rejoin ring plays every minute until you click Join waiting Room; the extension never clicks it"
+  click BOT callback "Queue-it's check that a person is present: the ended ring plays once, a notice asks you to click Join waiting Room, and the icon shows CLICK; the extension never clicks it"
   click ROOM callback "The queue in front of the site; the extension waits until the waiting room sends the tab back"
   click OPEN callback "The site showed its home page: the service worker opens the game's ticket page, at most 3 times in a row"
   click RESUME callback "A new run on the loaded ticket page with the session's ticket count, email, and totals; a re-entry after the waiting room"
@@ -702,11 +724,31 @@ flowchart LR
 ### What was tested, and what was not
 
 The restructure of 2026-12-16, which moved the story into `flow.js` and
-the requests into the page steps, has not run in Chrome. It was checked
-by reading the code and in a simulation outside the repository that
-replaced Chrome's APIs and the ticket page with scripted stand-ins; the
-requests themselves are unchanged. Everything below was tested on the
-code before it.
+the requests into the page steps, ran once on the live site on the
+morning of 2026-12-16, in Chrome on macOS, on a sold-out game:
+
+- 133 checks were accepted, 13.3 seconds apart, until 10:59:13. Check
+  134 was refused at 10:59:27, about 30 minutes into the entry; the
+  run rested 60 seconds, check 135 was refused too, and the service
+  worker reloaded the tab.
+- The reload landed on the bot check at 11:00:29, and the rejoin ring
+  played. At 11:00:32 the tab moved to a second waiting room page that
+  still showed **Join waiting Room**; the extension took it for the
+  queue. You clicked, the queue followed, and at 11:01:13 the site
+  sent the tab to its sign-out step, which the extension did not know:
+  the session ended with a loud stop, and the tab then sat on the home
+  page.
+
+What changed after it, the same day, has not run in Chrome: the
+sign-out step is now a page of the return, every waiting room page
+counts as one place with one ring, the badge, and the reload at the
+first refusal. Those were checked in a simulation outside the
+repository that replaced Chrome's APIs and the ticket page with
+scripted stand-ins, which walked the live test's pages in order: the
+refusal, the reload into the bot check, the second button page, the
+queue, the sign-out step, the home page, the sign-in callback, the
+ticket page, and the resume. Everything below was tested on the code
+before the restructure.
 
 Tested on the live site on 2026-12-13, with the page flow run in the
 signed-in page and the service worker replaced by a recorder:
@@ -734,7 +776,7 @@ them:
 
 - **Reload and restart, on a live entry,** with the 30-second wait of
   the time. The first refused check
-  was followed by the refusal rest. At the second, the service worker
+  was followed by the 60-second rest of the time. At the second, the service worker
   reloaded the tab, which came back to the ticket page. The run
   started again 30 seconds after the reload with the session's totals
   carried over, rested once more at the third refusal, and ended with
@@ -757,19 +799,17 @@ belongs to the test, not to the design.
 Not yet tested: the email for tickets in the basket sent by the
 service worker itself, a pair (P9), a lost race (P10), a lapsed
 sign-in, and whether the lock counts against the allowance. The
-return and the resume, written on 2026-12-15, have not run in Chrome
-at all: every check of them so far is a reading of the code.
+return has run in Chrome only up to the sign-out step, and the resume
+not at all.
 
 ### Next steps
 
-1. **Load the restructured extension and run one session,** to check
-   the page steps, the keep-awake over a long pause, and the Stop
-   button before anything else. Measure the time from one search to
-   the next from the page's log, to learn how much the trips between
-   the page and the service worker add to the 13-second pause.
-2. **Let an entry run out during a session,** once with the bot check
-   and once without, to test the return, the rejoin ring, and the
-   re-entry count.
+1. **Let an entry run out during a session again,** to test the
+   reload at the first refusal, the waiting room's ring, notice, and
+   badge, the return through the sign-out step and the home page, and
+   the resume as a re-entry.
+2. **Press Stop during a session,** to check the Stop button of the
+   restructured page steps.
 3. **Run the loaded extension once on a game with tickets listed,**
    to test the email for tickets in the basket.
 4. **Learn whether the lock counts against the allowance.** At the
@@ -812,7 +852,7 @@ Live sessions follow these rules:
 | `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page, the banner with its Stop button, and the time limit of a step |
 | `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page goes through, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
 | `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, the desktop notices, the rings, the email request, the keep-awake, the note of a running session in storage, and the notice of a lost session |
-| `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the three rings |
+| `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the two rings |
 | `config.js` | Service worker | The email web app's address, the shared secret, and the default address of the email prompt. Git ignores this file |
 | `config.example.js` | Service worker | The shape of `config.js`, without values |
 | `football.png` | Toolbar icon | The icon image |
@@ -845,18 +885,15 @@ names another file.
 | Setting | Value | Meaning |
 |---|---|---|
 | `PAUSE_MS` | 13 seconds | The pause |
-| `REFUSAL_REST_MS` | 60 seconds | The refusal rest |
 | `CLOSED_REST_MS` | 60 seconds | The wait after a closed exchange answer |
 | `CLOSED_ALLOWED` | 4 | Closed exchange answers in a session; the last one ends it |
-| `REFUSALS_ALLOWED` | 1 | Refused checks the run rests after, counted from the last reload; the next one reloads the page or ends the session |
-| `RELOADS_ALLOWED` | 1 | Times a session reloads the page and restarts in each entry |
 | `TRANSIENT_RETRIES`, in `page_steps.js` | 3 | Times a request that failed in transit is sent again |
 | `RETURNS_ALLOWED` | 3 | Times in a row the service worker opens the ticket page and the site shows its home page, before the session ends |
-| `BOT_CHECK_RING_MS` | 60 seconds | How often the rejoin ring plays again while the tab stays on the bot check |
 | `KEEP_AWAKE_MS`, in `background.js` | 20 seconds | How often the keep-awake calls Chrome while a session runs |
 | `STEP_LIMIT_MS`, in `tab.js` | 2 minutes | The longest one page step may take before it answers as a failure; the service worker gives up 10 seconds later for a page that cannot answer |
 | `EMAIL_TIMEOUT_MS`, in `background.js` | 25 seconds | How long one email request waits for its answer before it counts as a failure in transit |
-| `RINGS`, in `ring.js` | Win: four rising notes, three times, 2.4 seconds. Ended: three falling notes, twice, 2.8 seconds. Rejoin: six notes alternating high and higher, four times, 3.0 seconds | The notes, pace, and volume of the three rings |
+| `RINGS`, in `ring.js` | Win: four rising notes, three times, 2.4 seconds. Ended: three falling notes, twice, 2.8 seconds | The notes, pace, and volume of the two rings |
+| `TOOLBAR`, in `background.js` | **ON**, green, while a run searches; **CLICK**, grey, while the tab is in the waiting room | The badge and the line shown when you point at the icon |
 
 `RESTART_WAIT_MS`, the 30-second wait between the reload and the
 restart, was removed on 2026-12-15: the resume waits for the ticket
@@ -943,10 +980,11 @@ checks them in this order.
 
 | Page | Address | What the service worker does |
 |---|---|---|
-| Bot check | `hd-queue.eticketing.co.uk`, path starting `/softblock` | Plays the rejoin ring, raises a desktop notice that asks you to click **Join waiting Room**, and plays the ring again every minute while the tab stays there. It never clicks the button and injects nothing |
-| Queue | Any other page of `hd-queue.eticketing.co.uk` | Waits for the waiting room to send the tab back. The tab passing through here makes the next resume a re-entry |
+| Bot check | `hd-queue.eticketing.co.uk`, path starting `/softblock` | Plays the ended ring once, raises a desktop notice that asks you to click **Join waiting Room**, and shows **CLICK** on the toolbar icon until the tab leaves `hd-queue.eticketing.co.uk`. It never clicks the button and injects nothing |
+| Queue | Any other page of `hd-queue.eticketing.co.uk` | Treated as the bot check, since the button can show here too (seen live on 2026-12-16); the ring plays only once in a return. The tab passing through either page makes the next resume a re-entry |
 | Login page | `web-identity.tmtickets.co.uk` or `www.eticketing.co.uk`, path holding `login` | Ends the session with a loud stop: the sign-in lapsed, sign in and start again |
 | Sign-in callback | `web-identity.tmtickets.co.uk/.../connect/authorize/...`, or `www.eticketing.co.uk/arsenal/Authentication/Callback/...` | Waits for the site to move the tab on |
+| Sign-out step | `web-identity.tmtickets.co.uk/.../Account/Logout` | Waits for the site to move the tab on. After the queue the site signs you out by itself and then shows its home page (seen live on 2026-12-16; until then this page ended the session) |
 | Ticket page | `www.eticketing.co.uk/arsenal/EDP/Event/Index/` and the session's event number, any query | Resumes |
 | Home page | `www.eticketing.co.uk/arsenal/`, any query | Opens the ticket page; the third time in a row, ends the session with a loud stop |
 | Any other page | Anything else, another game's ticket page included | Ends the session with a loud stop that names the address |
