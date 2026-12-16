@@ -112,6 +112,7 @@
   //   { toggleOff: true }                         the exchange toggle is off; nothing was sent
   //   { refused: status, waitFromMsAgo }          the site refused the search
   //   { closed: reason, waitFromMsAgo }           the ticket exchange is closed for the game
+  //   { timedOut: timeoutMs, waitFromMsAgo }      the search was not answered in time; it was given up
   //   { noTickets: true, answeredInMs, toggle, waitFromMsAgo }
   //   { lost: true, waitFromMsAgo }               tickets were listed, someone else locked them first
   //   { won: true }                               the basket count rose by the tickets wanted
@@ -123,7 +124,7 @@
   // A failure is thrown with `counted`: "check" once the search was answered,
   // "accepted" once it listed areas, so the totals count it as the page flow
   // did.
-  async function sendSearchLockAndBasketRequests({ eventId, ticketCount, check, basketBefore }) {
+  async function sendSearchLockAndBasketRequests({ eventId, ticketCount, check, basketBefore, searchTimeoutMs }) {
     // The page does not search the exchange while its toggle is off, and the
     // run does not go behind the page's back.
     const toggle = readExchangeToggle();
@@ -134,10 +135,14 @@
     let counted = null;
     try {
       const sentAt = performance.now();
-      const answer = await sendSearchRequest(eventId, ticketCount);
+      const answer = await sendSearchRequest(eventId, ticketCount, searchTimeoutMs);
       const answeredAt = performance.now();
       const answeredInMs = Math.round(answeredAt - sentAt);
       const msAgo = (since) => performance.now() - since;
+
+      if (answer.timedOut) {
+        return { timedOut: searchTimeoutMs, waitFromMsAgo: msAgo(answeredAt) }; // counted from the give-up
+      }
       counted = "check";
 
       if (answer.refused) {
@@ -180,9 +185,10 @@
   }
 
   // One search of the ticket exchange, for the wanted quantity only (R1). A
-  // refusal is returned, not thrown, so that the flow can rest after it. Any
-  // other failure ends the run.
-  async function sendSearchRequest(eventId, ticketCount) {
+  // refusal, and a timeout (a search given up after `timeoutMs` with no
+  // answer), are returned, not thrown, so that the flow can wait after them. Any other
+  // failure ends the run.
+  async function sendSearchRequest(eventId, ticketCount, timeoutMs) {
     const query = new URLSearchParams({
       AreSeatsTogether: String(ticketCount > 1),
       EventId: String(eventId),
@@ -191,10 +197,13 @@
       MarketType: "1",
     });
     try {
-      return await siteRequest("GET", `/EDP/Seats/AvailableResale?${query}`);
+      return await siteRequest("GET", `/EDP/Seats/AvailableResale?${query}`, undefined, timeoutMs);
     } catch (error) {
       if (error?.refusedStatus) {
         return { refused: error.refusedStatus };
+      }
+      if (error?.timedOut) {
+        return { timedOut: true };
       }
       throw error;
     }
@@ -309,7 +318,12 @@
   // Sends one request to the ticketing site from the signed-in page and returns
   // its status, text, and parsed JSON. A failure in transit is sent again with a
   // growing wait and then ends the run; a refusal ends the run at once.
-  async function siteRequest(method, path, body) {
+  //
+  // With `timeoutMs` (the search only), a try that has no full answer within
+  // that time is aborted and thrown with `timedOut`, and not sent again:
+  // the flow decides what follows. Without it a request waits as long as the
+  // site takes, so a lock is never cut off in flight.
+  async function siteRequest(method, path, body, timeoutMs) {
     let lastFailure = "";
 
     for (let attempt = 0; attempt <= TRANSIENT_RETRIES; attempt += 1) {
@@ -317,34 +331,64 @@
         await new Promise((resolve) => window.setTimeout(resolve, 500 * 2 ** attempt));
       }
 
-      let response;
-      try {
-        response = await fetch(SITE_ROOT + path, {
-          method,
-          headers: {
-            "X-Requested-With": "XMLHttpRequest",
-            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-          },
-          body: body === undefined ? undefined : JSON.stringify(body),
-        });
-      } catch (error) {
-        lastFailure = String(error);
-        continue;
-      }
-
-      if (response.status >= 500) {
-        lastFailure = `status ${response.status}`;
-        continue;
-      }
-      if (response.status === 401 || response.status === 403 || response.status === 429) {
-        const refusal = stopRun(
-          `The ticketing site refused ${requestName(method, path)} (status ${response.status}).`,
+      const abort = timeoutMs ? new AbortController() : null;
+      let gaveUp = false;
+      const limit = abort
+        ? window.setTimeout(() => {
+            gaveUp = true;
+            abort.abort();
+          }, timeoutMs)
+        : null;
+      const timeout = () => {
+        const error = stopRun(
+          `${requestName(method, path)} timed out: no answer within ${timeoutMs / 1000} seconds.`,
         );
-        refusal.refusedStatus = response.status;
-        throw refusal;
+        error.timedOut = true;
+        return error;
+      };
+
+      let response;
+      let text;
+      try {
+        try {
+          response = await fetch(SITE_ROOT + path, {
+            method,
+            headers: {
+              "X-Requested-With": "XMLHttpRequest",
+              ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+            },
+            body: body === undefined ? undefined : JSON.stringify(body),
+            signal: abort?.signal,
+          });
+        } catch (error) {
+          if (gaveUp) throw timeout();
+          lastFailure = String(error);
+          continue;
+        }
+
+        if (response.status >= 500) {
+          lastFailure = `status ${response.status}`;
+          continue;
+        }
+        if (response.status === 401 || response.status === 403 || response.status === 429) {
+          const refusal = stopRun(
+            `The ticketing site refused ${requestName(method, path)} (status ${response.status}).`,
+          );
+          refusal.refusedStatus = response.status;
+          throw refusal;
+        }
+
+        // The answer counts as given only once its body has arrived.
+        try {
+          text = await response.text();
+        } catch (error) {
+          if (gaveUp) throw timeout();
+          throw error;
+        }
+      } finally {
+        window.clearTimeout(limit);
       }
 
-      const text = await response.text();
       const isPage = (response.headers.get("content-type") ?? "").includes("text/html");
       if (response.redirected || isPage) {
         throw stopRun(
@@ -436,7 +480,7 @@
       "box-shadow:0 6px 24px rgba(0,0,0,.4)";
     const text = document.createElement("div");
     text.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
-    // The monitor: time active, the count of accepted, refused, and closed
+    // The monitor: time active, the count of accepted, refused, closed, and timed-out
     // searches, and the times the session came back from the waiting room.
     const monitor = document.createElement("div");
     monitor.id = "arsenal-extension-monitor";
@@ -477,7 +521,7 @@
         `${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
       monitor.textContent =
         `Active ${clock} · Accepted ${totals.accepted} · Refused ${totals.refused} · Closed ${totals.closed}` +
-        ` · Re-entered ${totals.reentries}`;
+        ` · Timeouts ${totals.timeouts ?? 0} · Re-entered ${totals.reentries}`;
     };
     made.monitorTimer = window.setInterval(made.showMonitor, 1000);
     return made;

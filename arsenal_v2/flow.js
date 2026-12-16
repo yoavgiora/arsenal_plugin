@@ -20,6 +20,9 @@ const REFUSALS_ALLOWED = 1;         // refused checks a run rests after; the nex
 const RELOADS_ALLOWED = 1;          // reloads and restarts in each entry; a re-entry starts the count again
 const CLOSED_REST_MS = 60 * 1000;   // the wait after a closed exchange answer
 const CLOSED_ALLOWED = 4;           // closed exchange answers in a session; the last one ends it
+const SEARCH_TIMEOUT_MS = 15 * 1000; // a search not answered by then is given up: a timeout
+const TIMEOUT_REST_MS = 60 * 1000;   // the wait after a timeout, counted from the give-up
+const TIMEOUTS_ALLOWED = 2;          // timeouts in a session; the last one ends it
 const RETURNS_ALLOWED = 3;          // times in a row the home page shows up after navigateToTicketPage
 const BASKET_PAGE = `https://${TICKET_HOST}/arsenal/Checkout/Basket`;
 const EXCHANGE_TOGGLE_LABEL = "Include Tickets Posted on Ticket Exchange";
@@ -118,6 +121,10 @@ async function searchUntilTickets(session, documentId, howBack) {
       await waitWhileExchangeClosed(session, answer);
       continue;
     }
+    if (answer.timedOut) {
+      await waitAfterTimeout(session, answer);
+      continue;
+    }
     if (answer.lost) {
       await showOnBanner(session, "Someone else took the seats first. Searching again.");
       await waitInRun(session, PAUSE_MS, answer.waitFrom);
@@ -182,6 +189,7 @@ async function checkAndTakeTickets(session) {
       ticketCount: session.ticketCount,
       check: totals.checks + 1,
       basketBefore: session.run.basketBefore,
+      searchTimeoutMs: SEARCH_TIMEOUT_MS,
     });
   } catch (error) {
     // A check that failed after the site answered its search still counts.
@@ -204,6 +212,9 @@ async function checkAndTakeTickets(session) {
   } else if (answer.closed) {
     totals.closed += 1;
     console.warn(`Arsenal extension: check ${totals.checks} found the ticket exchange closed: ${answer.closed}`);
+  } else if (answer.timedOut) {
+    totals.timeouts += 1;
+    console.warn(`Arsenal extension: check ${totals.checks} timed out: no answer within ${answer.timedOut / 1000} seconds`);
   } else {
     totals.accepted += 1;
   }
@@ -259,6 +270,27 @@ async function waitWhileExchangeClosed(session, { closed: reason, waitFrom }) {
       `Searching again in ${CLOSED_REST_MS / 1000} seconds.`,
   );
   await waitInRun(session, CLOSED_REST_MS, waitFrom);
+}
+
+// A timeout, a search not answered within 15 seconds, waits a minute; the
+// second of the session ends it (2026-12-16, your decision: handled like a
+// closed exchange).
+async function waitAfterTimeout(session, { waitFrom }) {
+  const { timeouts, checks } = session.totals;
+  if (timeouts >= TIMEOUTS_ALLOWED) {
+    throw new LoudStop(
+      `${timeouts} searches timed out: the ticketing site did not answer them within ${SEARCH_TIMEOUT_MS / 1000} seconds ` +
+        `(the last was check ${checks}). The site is most likely overloaded or down: ` +
+        "check the ticket page by hand, and start again when it answers.",
+    );
+  }
+  await showOnBanner(
+    session,
+    `Check ${checks} timed out: the site did not answer it within ${SEARCH_TIMEOUT_MS / 1000} seconds ` +
+      `(timeout ${timeouts} of ${TIMEOUTS_ALLOWED}; the next one ends the session). ` +
+      `Searching again in ${TIMEOUT_REST_MS / 1000} seconds.`,
+  );
+  await waitInRun(session, TIMEOUT_REST_MS, waitFrom);
 }
 
 // ============================================================== the return
@@ -479,7 +511,7 @@ function newSession(tabId, page, ticketCount, email) {
     ticketCount,
     email,
     eventId: eventIdOf(page.url),
-    totals: { startedAt: Date.now(), checks: 0, accepted: 0, refused: 0, closed: 0, reloads: 0, reentries: 0 },
+    totals: { startedAt: Date.now(), checks: 0, accepted: 0, refused: 0, closed: 0, timeouts: 0, reloads: 0, reentries: 0 },
     // The active run: its page, its refused checks, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.
     run: null,
@@ -525,7 +557,7 @@ async function showWinOnBanner(session, message, note) {
 }
 
 // The closing lines of the email: who, how long the session ran, and how many
-// searches were sent and refused.
+// searches were sent, refused, and timed out.
 function sessionSummary(session) {
   const totals = session.totals;
   const seconds = Math.floor((Date.now() - totals.startedAt) / 1000);
@@ -535,6 +567,7 @@ function sessionSummary(session) {
     `Attempts: ${totals.checks}\n` +
     `Failures: ${totals.refused}\n` +
     `Exchange closed: ${totals.closed}\n` +
+    `Timeouts: ${totals.timeouts}\n` +
     `Re-entries: ${totals.reentries}`
   );
 }

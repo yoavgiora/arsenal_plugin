@@ -110,6 +110,9 @@ searches on.
   `{"success":false,"errors":["Resale mode TicketExchange is disabled for resale for this event 3984."]}`.
 - **Refusal rest**: the 60-second wait the search loop takes after the
   first refused check of each run.
+- **Timeout**: a search the site did not answer, in full, within 15
+  seconds. The page steps give it up and do not send it again. It is
+  neither a refusal nor a failure in transit.
 - **Bump**: the tab leaving the ticket page during a run, other than to
   the basket at the end. The site moves it, most often to the waiting
   room when your entry is over, or a reload and restart lands there. A
@@ -128,9 +131,9 @@ searches on.
 - **Banner**: the large box the page steps show at the top of the
   ticket page, with the run's state, the monitor, and a Stop button.
 - **Monitor**: the line in the banner that shows how long the session
-  has been active, how many checks the site accepted, refused, and
-  answered with a closed exchange, and how many re-entries the session
-  made.
+  has been active, how many checks the site accepted, refused, or
+  answered with a closed exchange, how many timed out, and how many
+  re-entries the session made.
 - **Desktop notice**: a notification from Chrome that stays on screen
   until you dismiss it.
 - **Badge**: the short text on the extension's toolbar icon for the
@@ -194,8 +197,8 @@ The extension deliberately does not aim at the following:
 The first seven problems describe the extension as it was until
 2026-12-12. The rewrite of 2026-12-13 answers them; the
 [Appendix: the earlier design](#appendix-earlier-design) records how
-it worked. P8 was measured and answered the same day; P9 and P10 are
-open. P11 was answered on 2026-12-15.
+it worked. P8 was measured and answered the same day; P9 is open. P10
+was answered on 2026-12-16 and P11 on 2026-12-15.
 
 - **P1. Checks were rare.** One useful check about every 8 seconds.
   Threatens G1.
@@ -224,8 +227,11 @@ open. P11 was answered on 2026-12-15.
   and G3.
 - **P9. Open: a pair has not been taken live.** The live test took
   one ticket. Threatens G1.
-- **P10. Open: the answer to a lost race has not been seen.** The
-  code treats any lock answer without the wanted seats as lost.
+- **P10. The answer to a lost race.** The code treats any lock answer
+  without the wanted seats as lost. Answered on 2026-12-16, when a lost
+  race was seen live for the first time: at 11:56:20 check 22 listed a
+  pair in area 1657, the lock was sent in the same second and answered
+  status 404 with 0 of 2 seats, and the run went back to searching.
   Threatens G1.
 - **P11. Your entry expires.** Between about 10 and 30 minutes after
   you enter, the site refuses every search and sends the tab to the
@@ -395,6 +401,20 @@ between does not reset the count of the run.
    room,** the return takes over. The resume after it is a re-entry,
    which starts the count again from step 1.
 
+When a search is not answered within 15 seconds, a timeout, the run
+follows the timeout rule (`waitAfterTimeout` in `flow.js`), which works like the
+rule for a closed exchange. Only the search has this limit; a lock,
+basket, or basket count request is never cut off.
+
+1. **The first timeout of the session:** the page steps give the
+   search up, the banner says so with the count, and the run waits 60
+   seconds, counted from the give-up, and searches again.
+2. **The second timeout of the session** ends it with a loud stop:
+   the ended ring, a desktop notice, and the reason on a red banner.
+
+The count is kept for the whole session: it carries over a reload and
+restart and a re-entry. The monitor and the email show it.
+
 The extension clicks nothing on any page. Every step is one of the
 site's own requests, sent from your signed-in ticket page, or Chrome
 loading an address in the tab:
@@ -563,7 +583,7 @@ The design rests on these decisions:
   basket, and end asked for earlier that day). The email names the
   signed-in user, read from the page's account menu as the first name
   and the membership number, and closes with the session's time
-  active, attempts, failures, closed exchange answers, and re-entries.
+  active, attempts, failures, closed exchange answers, timeouts, and re-entries.
   A session
   that ends without tickets sends nothing: the ended ring, the red
   banner, and the desktop notice tell you.
@@ -587,6 +607,16 @@ The design rests on these decisions:
   minutes after the first, ends it with a loud stop. The count carries
   over a reload and restart and a resume, and the monitor and the email
   show it.
+- **A search that times out is handled like a closed exchange**
+  (2026-12-16, your decision: "handle like closed: first wait, second
+  stop with the sound"). In the live test that day the site answered
+  check 33 after 89,938 ms and check 38 after 159,961 ms, and at
+  12:03:25 the two-minute limit on a page step ended the session with
+  "The page step sendSearchLockAndBasketRequests gave no answer within
+  120 seconds". Now the page steps give a search up after 15 seconds;
+  the first timeout of a session waits 60 seconds and the second ends
+  it with a loud stop. The two-minute limit stays as the backstop for
+  every page step.
 - **Every stop reason is on the red banner** (2026-12-14, your
   request. A stop names the request the site refused or answered
   wrongly and quotes the start of the answer. The service worker shows
@@ -751,6 +781,10 @@ morning of 2026-12-16, in Chrome on macOS, on a sold-out game:
   sent the tab to its sign-out step, which the extension did not know:
   the session ended with a loud stop, and the tab then sat on the home
   page.
+- In a later session the same day, a lost race was seen for the first
+  time (P10), and two searches answered very late, the second after
+  160 seconds; the two-minute limit on a page step then ended the
+  session. This led to the timeout rule.
 
 What changed after it, the same day, has not run in Chrome: the
 sign-out step is now a page of the return, and every waiting room page
@@ -810,7 +844,7 @@ it. The extension never touches the page's own requests, so this
 belongs to the test, not to the design.
 
 Not yet tested: the email for tickets in the basket sent by the
-service worker itself, a pair (P9), a lost race (P10), a lapsed
+service worker itself, a pair (P9), the timeout rule, a lapsed
 sign-in, and whether the lock counts against the allowance. The
 return has run in Chrome only up to the sign-out step, and the resume
 not at all.
@@ -900,6 +934,9 @@ names another file.
 | `REFUSAL_REST_MS` | 60 seconds | The refusal rest |
 | `CLOSED_REST_MS` | 60 seconds | The wait after a closed exchange answer |
 | `CLOSED_ALLOWED` | 4 | Closed exchange answers in a session; the last one ends it |
+| `SEARCH_TIMEOUT_MS` | 15 seconds | How long a search may take to answer in full before the page steps give it up: a timeout |
+| `TIMEOUT_REST_MS` | 60 seconds | The wait after a timeout, counted from the give-up |
+| `TIMEOUTS_ALLOWED` | 2 | Timeouts in a session; the last one ends it |
 | `REFUSALS_ALLOWED` | 1 | Refused checks the run rests after, counted from the last reload; the next one reloads the page or ends the session |
 | `RELOADS_ALLOWED` | 1 | Times a session reloads the page and restarts in each entry |
 | `TRANSIENT_RETRIES`, in `page_steps.js` | 3 | Times a request that failed in transit is sent again |
@@ -1055,7 +1092,7 @@ app's `/exec` address:
 | `secret` | The shared secret |
 | `to` | The address from the prompts |
 | `subject` | `Arsenal tickets in basket`, followed by the signed-in user |
-| `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the attempts (searches sent), the failures (searches refused), the closed exchange answers, and the re-entries |
+| `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the attempts (searches sent), the failures (searches refused), the closed exchange answers, the timeouts, and the re-entries |
 
 A request that fails in transit, gets no answer within 25 seconds, or
 fails with a server error is sent again up to twice with a growing
