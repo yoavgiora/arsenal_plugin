@@ -482,7 +482,8 @@ async function waitForPersonInWaitingRoom(session, page, { ring }) {
       target: { tabId: session.tabId },
 
       func: () => {
-        document.querySelector('.botdetect-button')?.click()
+        console.log("I am clicking");
+        document.querySelector('.botdetect-button')?.click();
       },
     });
     await waitUntilTabLeavesWaitingRoom(session, page, (roomPage) => showWaitingRoomMonitor(session, roomPage));
