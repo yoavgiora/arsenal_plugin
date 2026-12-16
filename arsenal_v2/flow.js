@@ -310,9 +310,17 @@ async function waitAfterTimeout(session, { waitFrom }) {
 
 // ============================================================== the return
 
-// After a bump or a reload: follows the pages the tab loads until the game's
-// ticket page is back, and returns that page and how the tab came back. Each
-// step waits for a page of the tab to finish loading (R10).
+// After a bump or a reload. The session's one tab shows a new page each time
+// it navigates (waiting room, sign-out, home page, ticket page...); this loop
+// waits for each of those pages to finish loading and acts on it by its
+// address (R10). It ends in one of two ways:
+//   - the game's ticket page has loaded: returns that page and how the tab
+//     came back, and runSession starts a new run in it;
+//   - a page the return cannot go through (the sign-in page that asks for
+//     your password, an unknown page, a page that failed to load, the home
+//     page a third time): throws a LoudStop, which ends the session with the
+//     failure sound (endWithoutTickets).
+// Stop and a closed tab also end it, thrown from inside the waits.
 async function comeBackToTicketPage(session, outcome) {
   session.stopsRing = true;
   let ticketPageOpenings = 0;

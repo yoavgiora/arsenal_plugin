@@ -16,8 +16,11 @@ const SIGN_IN_HOST = "web-identity.tmtickets.co.uk";
 const PLACE = {
   ticketPage: "the game's ticket page",
   homePage: "the site's home page",
-  botCheck: "the waiting room's bot check",
-  queue: "the waiting room",
+  // The waiting room, hd-queue.eticketing.co.uk, in two parts. The return
+  // treats them as one place, because Queue-it does not keep to the split: on
+  // 2026-12-16 the button also showed on a second address, read as the queue.
+  botCheck: "the waiting room's bot check",   // before your click: /softblock, the "Join waiting Room" button
+  queue: "the waiting room",                 // after your click: any other address there, the queue itself
   signInCallback: "the sign-in callback",
   signOut: "the site's sign-out step",
   loginPage: "the sign-in page",
