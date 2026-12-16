@@ -23,7 +23,8 @@ const CLOSED_ALLOWED = 4;           // closed exchange answers in a session; the
 const SEARCH_TIMEOUT_MS = 15 * 1000; // a search not answered by then is given up: a timeout
 const TIMEOUT_REST_MS = 60 * 1000;   // the wait after a timeout, counted from the give-up
 const TIMEOUTS_ALLOWED = 2;          // timeouts in a session; the last one ends it
-const RETURNS_ALLOWED = 3;          // times in a row the home page shows up after navigateToTicketPage
+const RETURNS_ALLOWED = 3;          // times in a return the home page opens the ticket page; after that it is waited out
+const STUCK_MS = 2 * 60 * 1000;     // the safety net: a return with no new page for this long rings once (2026-12-16)
 const BASKET_PAGE = `https://${TICKET_HOST}/arsenal/Checkout/Basket`;
 const EXCHANGE_TOGGLE_LABEL = "Include Tickets Posted on Ticket Exchange";
 // Requests that fail in transit are sent again 3 times: TRANSIENT_RETRIES in page_steps.js.
@@ -343,60 +344,104 @@ async function waitAfterTimeout(session, { waitFrom }) {
 // ============================================================== the return
 
 // After a bump or a reload. The session's one tab shows a new page each time
-// it navigates (waiting room, sign-out, home page, ticket page...); this loop
-// waits for each of those pages to finish loading and acts on it by its
-// address (R10). It ends in one of two ways:
-//   - the game's ticket page has loaded: returns that page and how the tab
-//     came back, and runSession starts a new run in it;
-//   - a page the return cannot go through (the sign-in page that asks for
-//     your password, an unknown page, a page that failed to load, the home
-//     page a third time): throws a LoudStop, which ends the session with the
-//     failure sound (endWithoutTickets).
-// Stop and a closed tab also end it, thrown from inside the waits.
+// it navigates (waiting room, sign-out, sign-in, home page, ticket page...);
+// this loop waits for each of those pages to finish loading and acts on it by
+// its address (R10). Only three places are acted on: the waiting room waits
+// for your click, the home page opens the game's ticket page, and the game's
+// ticket page ends the return. Every other page, a page that could not load
+// included, is passed over: nothing is searched until the ticket page is back,
+// so a page on the way costs nothing, and the return waits for the next one
+// (2026-12-16, your decision, after the sign-in page ended a session in vain).
+//
+// The safety net: when the tab stays STUCK_MS outside the waiting room
+// without loading a new page, the ended ring plays once and a notice names
+// the page, so that you take over; the return keeps waiting.
+//
+// It ends only when the game's ticket page has loaded: it returns that page
+// and how the tab came back, and runSession starts a new run in it. Stop, the
+// toolbar icon, and a closed tab end the session, thrown from inside the
+// waits.
 async function comeBackToTicketPage(session, outcome) {
   session.stopsRing = true;
   let ticketPageOpenings = 0;
   let rangForClick = Boolean(outcome.startedInWaitingRoom); // you are at the screen when you start there
-
-  for (;;) {
-    const page = await nextLoadedPage(session);        // wait for the tab to finish loading a page
-    const place = placeOf(page.url, session.eventId);
-
-    if (place === PLACE.botCheck || place === PLACE.queue) {
-      await waitForPersonInWaitingRoom(session, page, { ring: !rangForClick });
-      rangForClick = true;                             // one sound for one return
-      continue;
-    }
-    showOnToolbarIcon(session.tabId, TOOLBAR.none);    // out of the waiting room
-    if (place === PLACE.ticketPage) {
-      return { documentId: page.documentId, howBack: howTabCameBack(session, outcome) };
-    }
-    if (place === PLACE.signInCallback || place === PLACE.signOut) {
-      console.log(`Arsenal extension: tab ${session.tabId} is on ${place}; waiting for the site to move it on.`);
-      continue;
-    }
-    if (place === PLACE.homePage) {
-      if (ticketPageOpenings >= RETURNS_ALLOWED) {
-        throw new LoudStop(
-          `The site showed its home page (${pageAddress(page.url)}) each of the ${ticketPageOpenings} times the ` +
-            "extension opened the game's ticket page. Open the ticket page by hand and start again.",
-        );
+  const stuck = { since: performance.now(), failed: null, told: false };
+  try {
+    for (;;) {
+      const next = await nextLoadedPage(session, stuck.told ? undefined : timeLeft(stuck.since, STUCK_MS));
+      if (!next) {                                     // nothing new loaded for STUCK_MS
+        tellTabIsStuck(session, stuck);
+        continue;
       }
-      ticketPageOpenings += 1;
-      await navigateToTicketPage(session, ticketPageOpenings);
-      continue;
-    }
-    if (place === PLACE.loginPage) {
-      throw new LoudStop(
-        `Your sign-in to the ticketing site has lapsed: the tab is on the sign-in page, which asks for your ` +
-          `password (${pageAddress(page.url)}). Sign in, open the game's ticket page, and start again.`,
+      if (next.failed) {
+        console.warn(
+          `Arsenal extension: tab ${session.tabId} could not load ${pageAddress(next.failed.url)} ` +
+            `(${next.failed.error}); waiting for the next page.`,
+        );
+        stuck.failed = next.failed;
+        continue;
+      }
+      const page = next;
+      forgetStuck(session, stuck);                     // a new page: the safety net counts again from here
+      const place = placeOf(page.url, session.eventId);
+
+      if (place === PLACE.botCheck || place === PLACE.queue) {
+        await waitForPersonInWaitingRoom(session, page, { ring: !rangForClick });
+        rangForClick = true;                           // one sound for one return
+        forgetStuck(session, stuck);                   // the time in the waiting room does not count
+        continue;
+      }
+      showOnToolbarIcon(session.tabId, TOOLBAR.none);  // out of the waiting room
+      if (place === PLACE.ticketPage) {
+        return { documentId: page.documentId, howBack: howTabCameBack(session, outcome) };
+      }
+      if (place === PLACE.homePage && ticketPageOpenings < RETURNS_ALLOWED) {
+        ticketPageOpenings += 1;
+        await navigateToTicketPage(session, ticketPageOpenings);
+        continue;
+      }
+      console.log(
+        `Arsenal extension: tab ${session.tabId} is on ${place} (${pageAddress(page.url)}); ` +
+          "waiting for the game's ticket page.",
       );
     }
-    throw new LoudStop(
-      `The tab landed on a page the extension does not handle: ${pageAddress(page.url)}. ` +
-        "Take over by hand, open the game's ticket page, and start again.",
-    );
+  } finally {
+    chrome.notifications.clear(stuckNoticeId(session));
   }
+}
+
+// The safety net's notice and ring, once for each page the tab is stuck on.
+function tellTabIsStuck(session, stuck) {
+  stuck.told = true;
+  const where = stuck.failed
+    ? `${pageAddress(stuck.failed.url)}, which could not load (${stuck.failed.error})`
+    : pageAddress(session.tab.page.url);
+  console.warn(`Arsenal extension: tab ${session.tabId} is stuck on ${where}.`);
+  notify(
+    "Arsenal: the tab is stuck",
+    `The tab has stayed on ${where} for ${STUCK_MS / 60000} minutes without reaching the game's ticket page. ` +
+      "Take over by hand: open the game's ticket page in this tab, and the search starts by itself when it loads. " +
+      "To end the session instead, click the extension's icon.",
+    stuckNoticeId(session),
+  );
+  playRing("ended");
+}
+
+function forgetStuck(session, stuck) {
+  if (stuck.told) {
+    chrome.notifications.clear(stuckNoticeId(session));
+  }
+  Object.assign(stuck, { since: performance.now(), failed: null, told: false });
+}
+
+function stuckNoticeId(session) {
+  return `arsenal-stuck:${session.tabId}`;
+}
+
+// What remains of a timed wait of `ms` that began at `since`, on the service
+// worker's monotonic clock.
+function timeLeft(since, ms) {
+  return Math.max(0, ms - (performance.now() - since));
 }
 
 // The tab is on the waiting room's bot check, the page with the "Join waiting

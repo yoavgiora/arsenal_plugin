@@ -237,33 +237,56 @@ async function waitInRun(session, ms, since = performance.now()) {
   );
 }
 
-// Waits for the tab to finish loading its current page, and returns it. A
-// load of a page the tab has already left is passed over.
-function nextLoadedPage(session) {
-  return waitUntil(session, () => {
-    throwIfSessionOver(session);
-    const tab = session.tab;
-    while (tab.loads.length > 0) {
-      const load = tab.loads.shift();
-      if (load.documentId === tab.page.documentId) {
-        return load;
+// What ends the return early: the tab is closed, or you asked the session to
+// end. A page that could not load does not end it: the return waits it out
+// like any other page on the way (2026-12-16, your decision).
+function throwIfReturnOver(session) {
+  if (session.closed) {
+    throw new SessionStopped(ENDED_BY.tabClosed);
+  }
+  throwIfStopped(session);
+}
+
+// The return's wait for the next page. Resolves with the page when the tab
+// has finished loading its current page, with { failed: { url, error } } when
+// a page could not load (taken off the tab's record, so it ends nothing), or
+// with null after `ms` when given. A load of a page the tab has already left
+// is passed over.
+function nextLoadedPage(session, ms) {
+  return waitUntil(
+    session,
+    () => {
+      throwIfReturnOver(session);
+      const tab = session.tab;
+      if (tab.failedLoad) {
+        const failed = tab.failedLoad;
+        tab.failedLoad = null;
+        return { failed };
       }
-    }
-    return null;
-  });
+      while (tab.loads.length > 0) {
+        const load = tab.loads.shift();
+        if (load.documentId === tab.page.documentId) {
+          return load;
+        }
+      }
+      return null;
+    },
+    ms,
+  );
 }
 
 // Waits until the tab commits to a page outside the waiting room, any page
-// of hd-queue.eticketing.co.uk, and calls `onPage` for `page` and for each
-// page of the waiting room the tab finishes loading on the way. The load of
-// the page outside is left for nextLoadedPage.
+// of hd-queue.eticketing.co.uk, or a page could not load, and calls `onPage`
+// for `page` and for each page of the waiting room the tab finishes loading
+// on the way. The load of the page outside, or the failed load, is left for
+// nextLoadedPage.
 async function waitUntilTabLeavesWaitingRoom(session, page, onPage) {
   for (let roomPage = page; roomPage; ) {
     await onPage(roomPage);
     roomPage = await waitUntil(session, () => {
-      throwIfSessionOver(session);
+      throwIfReturnOver(session);
       const tab = session.tab;
-      if (hostOf(tab.page.url) !== WAITING_ROOM_HOST) {
+      if (hostOf(tab.page.url) !== WAITING_ROOM_HOST || tab.failedLoad) {
         return { left: true };
       }
       while (tab.loads.length > 0) {

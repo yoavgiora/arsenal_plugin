@@ -22,8 +22,9 @@ searches on.
   service `web-identity.tmtickets.co.uk` and at
   `/arsenal/Authentication/Callback`, through which the site renews
   your sign-in by itself on the way to a ticket page.
-- **Login page**: the sign-in service's page that asks for your
-  password. The tab lands there when the sign-in has lapsed for real.
+- **Login page**: the sign-in service's page at `/Account/Login`. The
+  site can pass the tab through it and sign you in by itself; it asks
+  for your password only when the sign-in has lapsed for real.
 - **Toolbar icon**: the extension's football icon in the Chrome
   toolbar. Clicking it on the ticket page starts one run.
 - **Run**: everything the extension does in one load of the ticket
@@ -287,7 +288,7 @@ was answered on 2026-12-16 and P11 on 2026-12-15.
   with the session's ticket count, email address, and totals, without
   prompts. Every step of the return waits on a page of the tab
   finishing its load, not on a timer. A page the return does not know
-  ends the session with a loud stop that names the page's address.
+  is passed over, and a tab stuck on one for 2 minutes rings once.
   Answers P11.
 
 ## Data sources and calls
@@ -310,7 +311,7 @@ the tab to the waiting room, and the return brings the tab back. Each
 entry gets its own count of refusals. When the sign-in lapses during a
 run, the next answer is a page in place of data, and the run ends with
 a loud stop; when the tab lands on the Login page during a return, the
-session ends with a loud stop that says the sign-in lapsed.
+extension waits for the site, or you, to move it on.
 
 You hold the key to the email web app. It is the shared secret, kept
 with the web app's address in `config.js`, a local file that git
@@ -472,13 +473,20 @@ worker reads its address and acts:
   the ended ring once, raise a desktop notice that asks you to click
   **Join waiting Room**, show **CLICK** on the toolbar icon, and wait
   until the tab leaves the waiting room.
-- **The sign-in callback, or the site's sign-out step:** wait for the
-  site to move the tab on.
-- **The home page:** open the game's ticket page.
-- **The Login page:** end the session with a loud stop that says the
-  sign-in lapsed.
-- **Any other page, or a page that could not load:** end the session
-  with a loud stop that names the page's address.
+- **The home page:** open the game's ticket page, up to 3 times in a
+  return; after that, pass it over like any other page.
+- **Any other page, or a page that could not load:** pass it over and
+  wait for the next page. Nothing is searched until the ticket page is
+  back, so a page on the way costs nothing. This covers the sign-in
+  service's pages, the sign-in callback, and the site's sign-out step,
+  which the site moves on by itself. On the Login page, if the site
+  asks for your password, you sign in and that moves it on.
+- **The safety net:** when the tab stays outside the waiting room for
+  2 minutes without loading a new page, the ended ring plays once and
+  a desktop notice names the page, so that you take over. Open the
+  game's ticket page in the tab and the search starts by itself; click
+  the toolbar icon to end the session instead. The return keeps
+  waiting either way.
 
 Each page and its address are listed in the
 [Appendix: pages of a return](#appendix-return), and the flow recorded
@@ -587,14 +595,16 @@ The design rests on these decisions:
 - **Each entry has its own count of refusals** (2026-12-15, your
   decision). A re-entry gets the refusal rest and the reload and
   restart again; the monitor's totals carry on.
-- **A page the extension does not know ends the session** (2026-12-15,
-  your decision). The return handles only the pages listed above. The
-  Login page, a captcha, an error page, or another game's page ends the
-  session with a loud stop whose reason names the page's address, so
-  that you can take over by hand. The return does not try to wait such
-  a page out. When the site shows its home page three times in a row
-  after the extension opened the ticket page, the session ends the
-  same way.
+- **The return passes over every page it does not know** (2026-12-16,
+  your decision). It acts only on the waiting room, the home page, and
+  the ticket page, and waits out every other page, a page that could
+  not load included. Until then a page it did not know ended the
+  session with a loud stop (your decision of 2026-12-15); on
+  2026-12-16 that stopped a session on the sign-in service's Login
+  page, which the site moved on to the ticket page by itself a few
+  seconds later. A real dead end, such as a captcha, an error page,
+  or another game's page, is caught by the safety net: 2 minutes
+  without a new page rings once and names the page.
 - **Stop, the toolbar icon, or closing the tab end a session for
   good** (2026-12-15). The Stop button tells the service worker, which
   ends the session at its next step or wait; a check that has locked
@@ -754,11 +764,12 @@ A reader must know what the extension does not guarantee:
   restart of Chrome or a reload of the extension.
 - **A session holds the tab.** Closing the tab ends the session
   silently. Reloading the ticket page yourself leads to a resume.
-  Taking the tab to any other page during a session ends it with a
-  loud stop, so press Stop first.
+  Taking the tab to any other page during a run starts the return,
+  which waits there for the ticket page and rings after 2 minutes, so
+  press Stop first.
 - **The return knows the pages by address only.** The addresses come
-  from the flow recorded on 2026-12-15. The Login page's address was
-  not recorded: the service worker takes any page of the sign-in
+  from the flow recorded on 2026-12-15. The Login page was first seen
+  on 2026-12-16; the service worker takes any page of the sign-in
   service or the ticketing site whose path holds `login` for it.
 - **The site is not checked beyond the address.** On a page whose
   address holds no event number, the run ends at once with the reason
@@ -793,29 +804,29 @@ flowchart LR
     ROOM -->|your turn| LOADED
     LOADED -->|home page| OPEN[Open ticket page]:::worker
     OPEN --> LOADED
+    LOADED -->|other page| LOADED
   end
 
   LOADED -.->|ticket page| RESUME[Resume]:::worker
   RESUME -.->|again| SEARCH
-  LOADED -.->|Login or other| STOP[Loud stop]:::worker
-  PAUSE -.->|4th refusal| STOP
+  PAUSE -.->|4th refusal| STOP[Loud stop]:::worker
 
   click ICON callback "You click the extension's icon on the ticket page; this starts a session and its first run"
   click ASK callback "The service worker asks for the ticket count, 1 or 2, and the email address, and keeps both for the session"
   click SEARCH callback "One check: a search of the ticket exchange for the wanted quantity; when it lists tickets, the lock, basket, and count follow in the same call into the page"
   click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer; 60 seconds after a refused check, once before the reload and once after it, in each entry"
   click RELOAD callback "At the second refused check the service worker reloads the tab; what the tab loads decides what follows"
-  click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it"
+  click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it; any other page is passed over, and 2 minutes without a new page ring once"
   click BOT callback "Queue-it's check that a person is present: the ended ring plays once, a notice asks you to click Join waiting Room, and the icon shows CLICK; the extension never clicks it"
   click ROOM callback "The queue in front of the site; the extension waits until the waiting room sends the tab back"
-  click OPEN callback "The site showed its home page: the service worker opens the game's ticket page, at most 3 times in a row"
+  click OPEN callback "The site showed its home page: the service worker opens the game's ticket page, at most 3 times in a return"
   click RESUME callback "A new run on the loaded ticket page with the session's ticket count, email, and totals; a re-entry after the waiting room"
   click LOCK callback "Asks the site to hold seats in the first listed area, in the same call as the search; this is what takes them from other supporters"
   click ADD callback "Asks the site to put the locked seats in the basket at the adult price, in the same call"
   click CONFIRM callback "Reads the basket count, in the same call, and compares it with the count at the start of the run"
   click TELL callback "The session ends; green banner, win ring, desktop notice, email, and the basket page opens"
   click APP callback "A Google Apps Script deployment in your Google account that emails the address from the prompts"
-  click STOP callback "Red banner with the reason, the ended ring, and a desktop notice; on the Login page or any page the return does not know, the reason names the address"
+  click STOP callback "Red banner with the reason, the ended ring, and a desktop notice"
 
   classDef edge fill:#e2e8f0,stroke:#475569,color:#111;
   classDef worker fill:#e9d5ff,stroke:#7c3aed,color:#111;
@@ -1016,7 +1027,8 @@ names another file.
 | `REFUSALS_ALLOWED` | 1 | Refused checks the run rests after, counted from the last reload; the next one reloads the page or ends the session |
 | `RELOADS_ALLOWED` | 1 | Times a session reloads the page and restarts in each entry |
 | `TRANSIENT_RETRIES`, in `page_steps.js` | 3 | Times a request that failed in transit is sent again |
-| `RETURNS_ALLOWED` | 3 | Times in a row the service worker opens the ticket page and the site shows its home page, before the session ends |
+| `RETURNS_ALLOWED` | 3 | Times in a return the service worker opens the ticket page from the home page; after that the home page is passed over |
+| `STUCK_MS` | 2 minutes | The safety net: a return that loads no new page outside the waiting room for this long rings once and raises a notice naming the page |
 | `KEEP_AWAKE_MS`, in `background.js` | 20 seconds | How often the keep-awake calls Chrome while a session runs |
 | `STEP_LIMIT_MS`, in `tab.js` | 2 minutes | The longest one page step may take before it answers as a failure; the service worker gives up 10 seconds later for a page that cannot answer |
 | `EMAIL_TIMEOUT_MS`, in `background.js` | 25 seconds | How long one email request waits for its answer before it counts as a failure in transit |
@@ -1110,13 +1122,24 @@ checks them in this order.
 |---|---|---|
 | Bot check | `hd-queue.eticketing.co.uk`, path starting `/softblock` | Plays the ended ring once, raises a desktop notice that asks you to click **Join waiting Room**, and shows **CLICK** on the toolbar icon until the tab leaves `hd-queue.eticketing.co.uk`. Shows the waiting room monitor on each page of the waiting room. It never clicks the button and runs nothing else there |
 | Queue | Any other page of `hd-queue.eticketing.co.uk` | Treated as the bot check, since the button can show here too (seen live on 2026-12-16); the ring plays only once in a return. The tab passing through either page makes the next resume a re-entry |
-| Login page | `web-identity.tmtickets.co.uk` or `www.eticketing.co.uk`, path holding `login` | Ends the session with a loud stop: the sign-in lapsed, sign in and start again |
-| Sign-in callback | `web-identity.tmtickets.co.uk/.../connect/authorize/...`, or `www.eticketing.co.uk/arsenal/Authentication/Callback/...` | Waits for the site to move the tab on |
-| Sign-out step | `web-identity.tmtickets.co.uk/.../Account/Logout` | Waits for the site to move the tab on. After the queue the site signs you out by itself and then shows its home page (seen live on 2026-12-16; until then this page ended the session) |
 | Ticket page | `www.eticketing.co.uk/arsenal/EDP/Event/Index/` and the session's event number, any query | Resumes |
-| Home page | `www.eticketing.co.uk/arsenal/`, any query | Opens the ticket page; the third time in a row, ends the session with a loud stop |
-| Any other page | Anything else, another game's ticket page included | Ends the session with a loud stop that names the address |
-| A page that could not load | Any address, with Chrome's error | Ends the session with a loud stop that names the address and the error |
+| Home page | `www.eticketing.co.uk/arsenal/`, any query | Opens the ticket page, up to 3 times in a return; after that it is passed over |
+| Any other page | Anything else, another game's ticket page included | Passed over: the return waits for the next page |
+| A page that could not load | Any address, with Chrome's error | Passed over: the return waits for the next page |
+
+Pages passed over on the way, as seen live: the sign-in callback
+(`web-identity.tmtickets.co.uk/.../connect/authorize/...` and
+`www.eticketing.co.uk/arsenal/Authentication/Callback/...`), the
+site's sign-out step (`web-identity.tmtickets.co.uk/.../Account/Logout`,
+after the queue, 2026-12-16), and the Login page
+(`web-identity.tmtickets.co.uk/uk_arsenal/Account/Login`, 2026-12-16,
+moved on to the ticket page by itself after a few seconds with no
+password asked). The service worker still names them in its log.
+
+When the tab loads no new page outside the waiting room for 2 minutes,
+the safety net plays the ended ring once and raises a desktop notice
+that names the page; a new page loading clears the notice and starts
+the 2 minutes again.
 
 A move of the tab that another move replaced is not a failure. The
 address in a stop reason leaves out the query, which can hold the
