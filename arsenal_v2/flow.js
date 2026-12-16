@@ -478,25 +478,46 @@ async function waitForPersonInWaitingRoom(session, page, { ring }) {
     // Your click, then the queue, move the tab on; the monitor is shown on
     // each page of the waiting room the tab loads meanwhile.
 
-    const [injection] = await chrome.scripting.executeScript({
-      target: { tabId: session.tabId },
-
-      func: () => {
-        console.log("I am clicking");
-        const button = document.querySelector('.botdetect-button');
-        button?.click();
-        return { clicked: Boolean(button), url: location.href };
-      },
-    });
-    const clickResult = injection?.result;
-    console.log(
-      `Arsenal extension: tab ${session.tabId} waiting-room click: ` +
-        (clickResult?.clicked ? "button found and clicked" : "no .botdetect-button found, nothing clicked") +
-        ` on ${clickResult?.url ?? "an unknown page"}.`,
-    );
+    await clickJoinWaitingRoom(session, page);
     await waitUntilTabLeavesWaitingRoom(session, page, (roomPage) => showWaitingRoomMonitor(session, roomPage));
   } finally {
     chrome.notifications.clear(noticeId);
+  }
+}
+
+// Clicks "Join waiting Room" in the waiting-room page `page`, the document the
+// tab loaded, and logs one line in the worker whatever happens: clicked, no
+// button, or the failure. Aimed at that document alone and given the same
+// time limit as the monitor, so a page the tab has left or one Chrome keeps
+// frozen cannot hold the return; a failure is logged and the wait goes on.
+async function clickJoinWaitingRoom(session, page) {
+  const where = pageAddress(page.url);
+  console.log(`Arsenal extension: tab ${session.tabId} waiting-room click: trying on ${where}.`);
+  try {
+    if (!page?.documentId || hostOf(page.url) !== WAITING_ROOM_HOST) {
+      throw new Error("the page is not in the waiting room; nothing was run there");
+    }
+    const [injection] = await withTimeLimit(
+      chrome.scripting.executeScript({
+        target: { tabId: session.tabId, documentIds: [page.documentId] },
+        func: () => {
+          console.log("I am clicking");
+          const button = document.querySelector(".botdetect-button");
+          button?.click();
+          return { clicked: Boolean(button), url: location.href };
+        },
+      }),
+    );
+    const result = injection?.result;
+    console.log(
+      `Arsenal extension: tab ${session.tabId} waiting-room click: ` +
+        (result?.clicked ? "button found and clicked" : "no .botdetect-button found, nothing clicked") +
+        ` on ${result?.url ?? where}.`,
+    );
+  } catch (error) {
+    console.warn(
+      `Arsenal extension: tab ${session.tabId} waiting-room click failed on ${where}: ${error?.message ?? error}`,
+    );
   }
 }
 
