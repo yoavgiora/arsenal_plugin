@@ -42,6 +42,14 @@ async function toolbarClicked(tabId) {
     return;
   }
   const page = await tabFrame(tabId);
+  if (page && hostOf(page.url) === WAITING_ROOM_HOST) {
+    // You are in the waiting room, before or after your click on "Join
+    // waiting Room". Nothing may be shown in that page (R7), so the game,
+    // ticket count, and email are asked in a window of the extension; its OK
+    // calls startFromWaitingRoom.
+    await openStartWindow(tabId, page);
+    return;
+  }
   if (!page || hostOf(page.url) !== TICKET_HOST) {
     notify("Arsenal extension", "The extension runs only on the ticketing site. Open the game's ticket page and click the icon there.");
     return;
@@ -56,6 +64,25 @@ async function toolbarClicked(tabId) {
   // session, so a return always goes back to this game. The session runs on
   // after this click's event has been handled.
   void runSessionToTheEnd(newSession(tabId, page, ticketCount, email));
+}
+
+// The start window's OK, for a tab in the waiting room: a session that begins
+// with the return, waiting for your click, and starts its first run when the
+// return brings the game's ticket page (2026-12-16). Throws, with the reason
+// the window shows, when the session cannot start.
+async function startFromWaitingRoom(tabId, { eventId, ticketCount, email }) {
+  if (sessions.has(tabId)) {
+    throw new Error("A session is already active in this tab.");
+  }
+  const page = await tabFrame(tabId);
+  if (!page || hostOf(page.url) !== WAITING_ROOM_HOST) {
+    throw new Error("The tab is no longer in the waiting room. Open the game's ticket page and click the icon there.");
+  }
+  const session = newSession(tabId, page, ticketCount, email, eventId);
+  session.startsInWaitingRoom = true;
+  session.tab.runDocumentId = null;                    // no run yet
+  session.tab.loads.push({ url: page.url, documentId: page.documentId }); // the waiting room page is the return's first page
+  void runSessionToTheEnd(session);
 }
 
 // Runs one session and ends it whichever way it goes.
@@ -74,6 +101,11 @@ async function runSessionToTheEnd(session) {
 async function runSession(session) {
   let documentId = session.tab.page.documentId;       // the ticket page you clicked on
   let howBack = null;                                  // null for the first run
+  if (session.startsInWaitingRoom) {
+    // Started from the waiting room: the return comes first, and the first
+    // run starts on the ticket page it brings.
+    ({ documentId, howBack } = await comeBackToTicketPage(session, { startedInWaitingRoom: true }));
+  }
 
   for (;;) {                                           // one pass per run
     // A run ends in one of three ways:
@@ -181,7 +213,7 @@ async function startRun(session, documentId, howBack) {
   if (howBack) {
     // The ticket page sends its own search as it loads, so a new run waits
     // one pause before it asks the site anything.
-    await showOnBanner(session, `${howBack} Searching again after one pause.`);
+    await showOnBanner(session, `${howBack} Searching after one pause.`);
     await waitInRun(session, PAUSE_MS);
   }
   session.run.basketBefore = await inPage(session, "sendBasketCountRequest");
@@ -324,14 +356,14 @@ async function waitAfterTimeout(session, { waitFrom }) {
 async function comeBackToTicketPage(session, outcome) {
   session.stopsRing = true;
   let ticketPageOpenings = 0;
-  let rangForClick = false;
+  let rangForClick = Boolean(outcome.startedInWaitingRoom); // you are at the screen when you start there
 
   for (;;) {
     const page = await nextLoadedPage(session);        // wait for the tab to finish loading a page
     const place = placeOf(page.url, session.eventId);
 
     if (place === PLACE.botCheck || place === PLACE.queue) {
-      await waitForPersonInWaitingRoom(session, { ring: !rangForClick });
+      await waitForPersonInWaitingRoom(session, page, { ring: !rangForClick });
       rangForClick = true;                             // one sound for one return
       continue;
     }
@@ -373,20 +405,23 @@ async function comeBackToTicketPage(session, outcome) {
 // person is present (Queue-it's challenge type "botdeflector"), and a click
 // from the extension would defeat that check, which R7 of
 // docs/TICKET_EXTENSION.md rules out. So the click stays with you: the
-// extension only reads the tab's address, plays the ended ring once, raises a
-// desktop notice that stays until the tab leaves the waiting room, and shows
-// CLICK on its toolbar icon. It injects nothing into the waiting room.
+// extension reads the tab's address, plays the ended ring once, raises a
+// desktop notice that stays until the tab leaves the waiting room, shows
+// CLICK on its toolbar icon, and shows a display-only monitor at the top of
+// each page of the waiting room (2026-12-16, your decision). The monitor
+// takes no clicks and changes nothing in the page; nothing else is run there,
+// and the bot check itself is never clicked or scripted.
 //
 // Queue-it shows the button on more than one address, so every page of the
 // waiting room, the queue included, is treated as one place here: the wait
 // lasts until the tab leaves hd-queue.eticketing.co.uk.
-async function waitForPersonInWaitingRoom(session, { ring }) {
+async function waitForPersonInWaitingRoom(session, page, { ring }) {
   console.warn(`Arsenal extension: tab ${session.tabId} is in the waiting room; waiting for your click.`);
   const noticeId = `arsenal-waiting-room:${session.tabId}`;
   showOnToolbarIcon(session.tabId, TOOLBAR.waitingRoom);
   notify(
     'Arsenal: click "Join waiting Room"',
-    "The ticketing site sent the tab to its waiting room. When it shows \"Join waiting Room\", click it " +
+    "The tab is in the ticketing site's waiting room. When it shows \"Join waiting Room\", click it " +
       "yourself; the extension never does. The search resumes by itself when the site lets you back in. " +
       "To end the session instead, click the extension's icon.",
     noticeId,
@@ -395,7 +430,9 @@ async function waitForPersonInWaitingRoom(session, { ring }) {
     playRing("ended");                                 // one sound, once
   }
   try {
-    await waitUntilTabLeavesWaitingRoom(session);      // your click, then the queue, move the tab on
+    // Your click, then the queue, move the tab on; the monitor is shown on
+    // each page of the waiting room the tab loads meanwhile.
+    await waitUntilTabLeavesWaitingRoom(session, page, (roomPage) => showWaitingRoomMonitor(session, roomPage));
   } finally {
     chrome.notifications.clear(noticeId);
   }
@@ -426,7 +463,9 @@ async function reloadTicketPage(session) {
 function howTabCameBack(session, outcome) {
   const totals = session.totals;
   let howBack;
-  if (session.tab.passedWaitingRoom) {
+  if (outcome.startedInWaitingRoom) {
+    howBack = "Started from the waiting room.";       // the session's first entry, not a re-entry
+  } else if (session.tab.passedWaitingRoom) {
     totals.reentries += 1;
     totals.reloads = 0;
     howBack = `Back from the site's waiting room: re-entry ${totals.reentries}.`;
@@ -528,12 +567,13 @@ async function endWithoutTickets(session, error) {
 // ================================================================== small parts
 
 // A session holds the prompts' answers, the game, and the monitor's totals.
-function newSession(tabId, page, ticketCount, email) {
+// The game is the ticket page's, or the one you entered in the start window.
+function newSession(tabId, page, ticketCount, email, eventId = eventIdOf(page.url)) {
   return {
     tabId,
     ticketCount,
     email,
-    eventId: eventIdOf(page.url),
+    eventId,
     totals: { startedAt: Date.now(), checks: 0, accepted: 0, refused: 0, closed: 0, timeouts: 0, reloads: 0, reentries: 0 },
     // The active run: its page, its refused checks, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.
@@ -546,6 +586,8 @@ function newSession(tabId, page, ticketCount, email) {
     closed: false,
     // True once the session's note in storage is removed, at the win.
     forgotten: false,
+    // True for a session started from the waiting room: it begins with the return.
+    startsInWaitingRoom: false,
     tab: newTabRecord(page.url, page.documentId),
   };
 }

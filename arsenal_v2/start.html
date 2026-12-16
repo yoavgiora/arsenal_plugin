@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Start Arsenal session</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 20px; color: #111; }
+  h1 { font-size: 17px; margin: 0 0 6px; }
+  p { margin: 0 0 14px; color: #444; }
+  label { display: block; margin: 0 0 12px; }
+  input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px; font: inherit; }
+  .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+  button { font: inherit; padding: 6px 16px; }
+  #error { color: #b91c1c; min-height: 1.3em; margin: 0 0 10px; }
+</style>
+<h1>Start from the waiting room</h1>
+<p>The session waits for you to click "Join waiting Room" in the tab, then searches this game when the site lets you in.</p>
+<form id="form" novalidate>
+  <label>Game number <input id="game" inputmode="numeric" autocomplete="off" required></label>
+  <label>Tickets (1 or 2) <input id="count" inputmode="numeric" value="2" autocomplete="off" required></label>
+  <label>Send the session emails to <input id="email" type="email" autocomplete="off" required></label>
+  <div id="error"></div>
+  <div class="buttons">
+    <button type="button" id="cancel">Cancel</button>
+    <button type="submit" id="ok">OK</button>
+  </div>
+</form>
+<script src="start.js"></script>

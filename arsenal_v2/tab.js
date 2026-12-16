@@ -254,12 +254,28 @@ function nextLoadedPage(session) {
 }
 
 // Waits until the tab commits to a page outside the waiting room, any page
-// of hd-queue.eticketing.co.uk.
-function waitUntilTabLeavesWaitingRoom(session) {
-  return waitUntil(session, () => {
-    throwIfSessionOver(session);
-    return hostOf(session.tab.page.url) !== WAITING_ROOM_HOST;
-  });
+// of hd-queue.eticketing.co.uk, and calls `onPage` for `page` and for each
+// page of the waiting room the tab finishes loading on the way. The load of
+// the page outside is left for nextLoadedPage.
+async function waitUntilTabLeavesWaitingRoom(session, page, onPage) {
+  for (let roomPage = page; roomPage; ) {
+    await onPage(roomPage);
+    roomPage = await waitUntil(session, () => {
+      throwIfSessionOver(session);
+      const tab = session.tab;
+      if (hostOf(tab.page.url) !== WAITING_ROOM_HOST) {
+        return { left: true };
+      }
+      while (tab.loads.length > 0) {
+        const load = tab.loads.shift();
+        if (load.documentId === tab.page.documentId) {
+          return load;                                 // a new page of the waiting room has loaded
+        }
+      }
+      return null;
+    });
+    if (roomPage.left) return;
+  }
 }
 
 // ------------------------------------------- the one gate for injections
@@ -277,12 +293,13 @@ const STEP_BACKSTOP_MS = STEP_LIMIT_MS + 10 * 1000;
 // held. The flow honours Stop as soon as the check has answered.
 const CHECK_STEP = "sendSearchLockAndBasketRequests";
 
-// Every script the extension runs in a page goes through here: the page
-// steps, the banner, the red banner of a stop, and the prompts. It runs only
-// in one document, named by its id, and only when that document is a page of
-// www.eticketing.co.uk. It never runs on the waiting room
-// (hd-queue.eticketing.co.uk) or on any other site. `page` is the document's
-// address and id as Chrome last reported them for the tab's top page.
+// Every script the extension runs in a page of the ticketing site goes
+// through here: the page steps, the banner, the red banner of a stop, and the
+// prompts. It runs only in one document, named by its id, and only when that
+// document is a page of www.eticketing.co.uk. It never runs on the waiting
+// room (hd-queue.eticketing.co.uk), which has its own gate below for the
+// monitor alone, or on any other site. `page` is the document's address and
+// id as Chrome last reported them for the tab's top page.
 async function injectIntoTicketSite(tabId, page, injection) {
   if (!page?.documentId || hostOf(page.url) !== TICKET_HOST) {
     throw new Error(`the tab is not on the ticketing site (${pageAddress(page?.url)}); nothing was run there`);
@@ -419,6 +436,32 @@ async function tabFrame(tabId) {
 // ticketing site the tab shows, so that every reason is read on the page.
 // Any other page, the waiting room above all, keeps only the console line and
 // the desktop notice.
+// The waiting room's gate: the only way a script reaches a page of
+// hd-queue.eticketing.co.uk. It runs one function, the display-only
+// waitingRoomMonitor of waiting_room_monitor.js, in one document named by its
+// id, and takes no other script: only the totals the monitor shows.
+async function showOnWaitingRoom(tabId, page, totals) {
+  if (!page?.documentId || hostOf(page.url) !== WAITING_ROOM_HOST) {
+    throw new Error(`the tab is not in the waiting room (${pageAddress(page?.url)}); nothing was run there`);
+  }
+  return chrome.scripting.executeScript({
+    target: { tabId, documentIds: [page.documentId] },
+    func: waitingRoomMonitor,
+    args: [totals],
+  });
+}
+
+// Shows the monitor in a page of the waiting room. The monitor is display
+// only, so a page it cannot reach, such as one the tab has already left, is
+// logged and the wait goes on.
+async function showWaitingRoomMonitor(session, page) {
+  try {
+    await withTimeLimit(showOnWaitingRoom(session.tabId, page, session.totals));
+  } catch (error) {
+    console.warn(`Arsenal extension: the waiting room monitor could not be shown on ${pageAddress(page.url)}`, error?.message ?? error);
+  }
+}
+
 async function showStopOnPage(tabId, reason, totals, note) {
   const frame = await tabFrame(tabId);
   if (!frame || hostOf(frame.url) !== TICKET_HOST) {

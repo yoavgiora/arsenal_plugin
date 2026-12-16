@@ -5,7 +5,7 @@
 // APPS_SCRIPT_URL, SHARED_SECRET, and DEFAULT_EMAIL come from config.js, which
 // git ignores. A missing config.js stops the service worker from loading, by
 // design.
-importScripts("config.js", "tab.js", "flow.js");
+importScripts("config.js", "waiting_room_monitor.js", "tab.js", "flow.js");
 
 // How many times the email request is sent when it fails in transit.
 const EMAIL_ATTEMPTS = 3;
@@ -22,6 +22,9 @@ const SESSION_PREFIX = "arsenal-session:";
 // How often the service worker makes a cheap extension call while a session
 // runs, to stay awake (Chrome stops an idle worker after 30 seconds).
 const KEEP_AWAKE_MS = 20 * 1000;
+// The extension's own page that asks for the game when you start in the
+// waiting room, where nothing may be shown in the site's page.
+const START_WINDOW_PAGE = "start.html";
 
 // ------------------------------------------------------------ events
 
@@ -42,11 +45,22 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
-// The banner's Stop button.
+// The banner's Stop button, and the start window's OK.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "stop" && sender.tab?.id) {
     stopPressed(sender.tab.id, sender.documentId);
     sendResponse({ ok: true });
+    return false;
+  }
+  if (message.action === "startFromWaitingRoom" && sender.url?.startsWith(chrome.runtime.getURL(START_WINDOW_PAGE))) {
+    // The window stays open until the answer, and shows a refusal.
+    lostSessionsReported
+      .then(() => startFromWaitingRoom(message.tabId, checkedStartForm(message)))
+      .then(
+        () => sendResponse({ ok: true }),
+        (error) => sendResponse({ ok: false, error: error?.message ?? String(error) }),
+      );
+    return true;
   }
   return false;
 });
@@ -171,6 +185,44 @@ async function askEmail(tabId, page) {
     },
   });
   return emailInjection?.result || null;
+}
+
+// ------------------------------------------------------- the start window
+
+// Opens the start window for a tab in the waiting room. The game number is
+// prefilled from the waiting room's address, whose `t` parameter holds the
+// address the site returns you to, such as the game's ticket page.
+async function openStartWindow(tabId, page) {
+  let game = "";
+  try {
+    const returnTo = new URL(page.url).searchParams.get("t");
+    const eventId = returnTo ? eventIdOf(returnTo) : NaN;
+    game = eventId > 0 ? String(eventId) : "";
+  } catch (error) {
+    game = "";
+  }
+  const query = new URLSearchParams({ tab: String(tabId), game, email: DEFAULT_EMAIL });
+  await chrome.windows.create({
+    url: chrome.runtime.getURL(`${START_WINDOW_PAGE}?${query}`),
+    type: "popup",
+    width: 440,
+    height: 400,
+    focused: true,
+  });
+}
+
+// The start window checks its form; the service worker checks it again.
+function checkedStartForm({ eventId, ticketCount, email }) {
+  if (!Number.isInteger(eventId) || eventId <= 0) {
+    throw new Error("The game number must be a whole number above 0.");
+  }
+  if (ticketCount !== 1 && ticketCount !== 2) {
+    throw new Error("The ticket count must be 1 or 2.");
+  }
+  if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error("The email address is not valid.");
+  }
+  return { eventId, ticketCount, email };
 }
 
 // ------------------------------------------------------- the toolbar icon

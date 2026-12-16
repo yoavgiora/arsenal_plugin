@@ -13,7 +13,8 @@
   ],
   "host_permissions": [
     "https://script.google.com/*",
-    "https://www.eticketing.co.uk/*"
+    "https://www.eticketing.co.uk/*",
+    "https://hd-queue.eticketing.co.uk/*"
   ],
   "background": {
     "service_worker": "background.js"
