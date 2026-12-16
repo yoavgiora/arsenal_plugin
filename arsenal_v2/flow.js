@@ -76,6 +76,15 @@ async function runSession(session) {
   let howBack = null;                                  // null for the first run
 
   for (;;) {                                           // one pass per run
+    // A run ends in one of three ways:
+    //   { won: true }     tickets are in the basket: the session ends here.
+    //   { reload: true }  the run's second refused check: the extension is to
+    //                     reload the ticket page (restOrReloadAfterRefusal).
+    //   { bumped: true }  the site itself moved the tab off the ticket page
+    //                     during the run, usually to its waiting room. Chrome
+    //                     reported the move, and the run's next step threw
+    //                     TabLeftRunPage, caught here.
+    // Stop and every loud stop are thrown past this loop to runSessionToTheEnd.
     let outcome;
     try {
       outcome = await searchUntilTickets(session, documentId, howBack);
@@ -87,10 +96,16 @@ async function runSession(session) {
     if (outcome.won) {
       return await tellYouTicketsAreInBasket(session);
     }
-    session.run = null;
+    session.run = null;                                // no run is active until the ticket page is back
     if (outcome.reload) {
       await reloadTicketPage(session);                 // second refused check of the run
     }
+    // Both a reload and a bump come here. Neither says where the tab ends up:
+    // a reload lands on the ticket page when the entry is still valid and on
+    // the waiting room when it has expired, and a bump can land anywhere the
+    // site sends it. comeBackToTicketPage follows whatever pages the tab loads
+    // until the game's ticket page has loaded again, and returns that page; the
+    // loop then starts the next run in it.
     ({ documentId, howBack } = await comeBackToTicketPage(session, outcome));
   }
 }
