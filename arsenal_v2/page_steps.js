@@ -1,0 +1,485 @@
+// Page steps. The service worker injects this file into the game's ticket page
+// at the start of each run, and then calls one step at a time by name, from
+// flow.js, through `inPage` in tab.js. Each step does one thing in the page and
+// returns its answer: it sends one of the site's own requests from the
+// signed-in page, reads the page, or shows the banner. The story of what is
+// called when is in flow.js; the design is in docs/TICKET_EXTENSION.md.
+//
+// A step never throws to the service worker: `run` turns a failure into an
+// answer that names it, and flow.js ends the session loudly with that reason.
+
+(() => {
+  // A second injection into the same page keeps the steps it already has.
+  if (window.arsenalPageSteps) {
+    return;
+  }
+
+  // How many times a request that failed in transit is sent again.
+  const TRANSIENT_RETRIES = 3;
+  const SITE_ROOT = "/arsenal";
+  const PRICE_LIMITS = { MinimumPrice: 0, MaximumPrice: 10000000 };
+  // The page's toggle that decides whether ticket exchange seats are searched.
+  const EXCHANGE_TOGGLE_ID = "ResaleTicketsLabel";
+  // The price class the site uses for an adult ticket.
+  const ADULT_PRICE_CLASS = 1;
+  const BANNER_ID = "arsenal-extension-banner";
+  const BASKET_PAGE = "/arsenal/Checkout/Basket";
+
+  const steps = {
+    readTicketPage,
+    sendSearchLockAndBasketRequests,
+    sendBasketCountRequest,
+    sendBasketTimerRequest,
+    showBanner,
+    openBasketPage,
+  };
+
+  window.arsenalPageSteps = {
+    // Runs one step and settles with { ok: true, value } or { ok: false, error },
+    // within `limitMs`: a step still going then answers as a failure, so that
+    // the service worker's call into the page always ends (Chrome stops a
+    // service worker whose call to an extension API runs over 5 minutes).
+    // `counted` tells the service worker how far a failed check got, so its
+    // totals count it as the page flow did.
+    async run(name, args, limitMs = 2 * 60 * 1000) {
+      let timer;
+      const limit = new Promise((resolve) => {
+        timer = window.setTimeout(
+          () => resolve({ ok: false, error: `The page step ${name} gave no answer within ${limitMs / 1000} seconds.` }),
+          limitMs,
+        );
+      });
+      const step = (async () => {
+        try {
+          return { ok: true, value: await steps[name](...args) };
+        } catch (error) {
+          const reason = error?.isStopRun ? error.message : `The extension failed: ${error?.stack ?? error}`;
+          return { ok: false, error: reason, counted: error?.counted ?? null };
+        }
+      })();
+      try {
+        return await Promise.race([step, limit]);
+      } finally {
+        window.clearTimeout(timer);
+      }
+    },
+  };
+
+  // ------------------------------------------------------------ reading the page
+
+  // What a run reads from the page at its start: the exchange toggle, the
+  // signed-in user and the game's name, for the email.
+  function readTicketPage() {
+    return { toggle: readExchangeToggle(), user: readSignedInUser(), game: readGameName() };
+  }
+
+  // The state of the page's "Include Tickets Posted on Ticket Exchange" toggle:
+  // "on", "off", or "absent" when the page does not show it.
+  function readExchangeToggle() {
+    const toggle = document.getElementById(EXCHANGE_TOGGLE_ID);
+    if (!toggle) {
+      return "absent";
+    }
+    return toggle.checked ? "on" : "off";
+  }
+
+  // The signed-in supporter as the page's account menu names them: the first
+  // name and the membership number.
+  function readSignedInUser() {
+    const read = (selector) => document.querySelector(selector)?.textContent?.trim().replace(/\s+/g, " ") || "";
+    const name = read(".myaccount__user");
+    const membership = read(".myaccount__membership");
+    if (!name && !membership) {
+      return "user not shown by the page";
+    }
+    return [name, membership && `member ${membership}`].filter(Boolean).join(", ");
+  }
+
+  function readGameName() {
+    // The page's only h1 belongs to a hidden dialog; the game name is this heading.
+    const name = document.querySelector(".eventinfo__name")?.textContent?.trim().replace(/\s+/g, " ");
+    return name || `Game ${location.pathname.match(/\/EDP\/Event\/Index\/(\d+)/)?.[1] ?? "unknown"}`;
+  }
+
+  // ------------------------------------------------ search, lock, basket
+
+  // One check, and when it lists tickets, the whole taking of them: lock,
+  // basket, basket count, back to back in this one call, as the page flow did
+  // before 2026-12-16. Nothing goes back to the service worker between the
+  // search answer and the lock: the lock decides who gets the seats (G1).
+  //
+  // Answers one of:
+  //   { toggleOff: true }                         the exchange toggle is off; nothing was sent
+  //   { refused: status, waitFromMsAgo }          the site refused the search
+  //   { closed: reason, waitFromMsAgo }           the ticket exchange is closed for the game
+  //   { noTickets: true, answeredInMs, toggle, waitFromMsAgo }
+  //   { lost: true, waitFromMsAgo }               tickets were listed, someone else locked them first
+  //   { won: true }                               the basket count rose by the tickets wanted
+  // `waitFromMsAgo` is how long before this answer went back the page had the
+  // site's answer (after the locks, for a lost race), measured on the page's
+  // monotonic clock, so the flow counts its pause from there, as the page flow
+  // did.
+  //
+  // A failure is thrown with `counted`: "check" once the search was answered,
+  // "accepted" once it listed areas, so the totals count it as the page flow
+  // did.
+  async function sendSearchLockAndBasketRequests({ eventId, ticketCount, check, basketBefore }) {
+    // The page does not search the exchange while its toggle is off, and the
+    // run does not go behind the page's back.
+    const toggle = readExchangeToggle();
+    if (toggle === "off") {
+      return { toggleOff: true };
+    }
+
+    let counted = null;
+    try {
+      const sentAt = performance.now();
+      const answer = await sendSearchRequest(eventId, ticketCount);
+      const answeredAt = performance.now();
+      const answeredInMs = Math.round(answeredAt - sentAt);
+      const msAgo = (since) => performance.now() - since;
+      counted = "check";
+
+      if (answer.refused) {
+        return { refused: answer.refused, waitFromMsAgo: msAgo(answeredAt) };
+      }
+      const closedReason = exchangeClosed(answer.json);
+      if (closedReason !== null) {
+        return { closed: closedReason, waitFromMsAgo: msAgo(answeredAt) };
+      }
+      if (!Array.isArray(answer.json)) {
+        throw stopRun(`The search answered with something other than a list of areas: ${answerStart(answer.text)}`);
+      }
+      counted = "accepted";
+      console.log(
+        `Arsenal extension: check ${check} answered in ${answeredInMs} ms, ${answer.json.length} areas listed`,
+      );
+      if (answer.json.length === 0) {
+        return { noTickets: true, answeredInMs, toggle, waitFromMsAgo: msAgo(answeredAt) };
+      }
+
+      // Tickets are listed: lock, basket, and basket count follow at once.
+      showBanner({ message: `Tickets listed at check ${check}. Taking them.` });
+      const foundAt = performance.now();
+      const locked = await sendLockRequests(eventId, ticketCount, answer.json);
+      if (locked === null) {
+        return { lost: true, waitFromMsAgo: 0 }; // the pause counts from the end of the locks
+      }
+      logTiming("seats locked", foundAt);
+
+      await sendBasketRequest(eventId, locked);
+      await confirmBasketCountRose(ticketCount, basketBefore);
+      logTiming("basket confirmed", foundAt);
+      return { won: true };
+    } catch (error) {
+      if (error && typeof error === "object") {
+        error.counted = counted;
+      }
+      throw error;
+    }
+  }
+
+  // One search of the ticket exchange, for the wanted quantity only (R1). A
+  // refusal is returned, not thrown, so that the flow can rest after it. Any
+  // other failure ends the run.
+  async function sendSearchRequest(eventId, ticketCount) {
+    const query = new URLSearchParams({
+      AreSeatsTogether: String(ticketCount > 1),
+      EventId: String(eventId),
+      ...PRICE_LIMITS,
+      Quantity: String(ticketCount),
+      MarketType: "1",
+    });
+    try {
+      return await siteRequest("GET", `/EDP/Seats/AvailableResale?${query}`);
+    } catch (error) {
+      if (error?.refusedStatus) {
+        return { refused: error.refusedStatus };
+      }
+      throw error;
+    }
+  }
+
+  // The site's reason when it answered a search with "the ticket exchange is
+  // closed for this event", or null for any other answer. The answer was seen on
+  // 2026-12-14: {"success":false,"errors":["Resale mode TicketExchange is
+  // disabled for resale for this event 3984."]}
+  function exchangeClosed(json) {
+    if (json?.success !== false || !Array.isArray(json.errors)) {
+      return null;
+    }
+    const reason = json.errors.find((error) => /disabled for resale/i.test(String(error)));
+    return reason === undefined ? null : String(reason);
+  }
+
+  // Asks the site to lock seats in each listed area in turn. Returns the lock,
+  // or null when every area was taken by someone else first. A partial lock is
+  // released at once (R9).
+  async function sendLockRequests(eventId, ticketCount, areas) {
+    for (const area of areas) {
+      for (const band of area.PriceBands ?? []) {
+        const answer = await siteRequest("POST", "/EDP/BestAvailable/ResaleSeats", {
+          EventId: eventId,
+          Quantity: ticketCount,
+          AreSeatsTogether: ticketCount > 1,
+          AreaId: area.AreaId,
+          PriceBandId: band.PriceBandCode,
+          SeatAttributeIds: [],
+          ...PRICE_LIMITS,
+          IsGeneralAdmissionEnabled: false,
+        });
+
+        const seats = answer.json?.LockedSeats ?? [];
+        if (answer.status === 200 && seats.length === ticketCount) {
+          return { areaId: area.AreaId, seats };
+        }
+
+        console.log(
+          `Arsenal extension: no lock in area ${area.AreaId}, status ${answer.status}, ` +
+            `${seats.length} of ${ticketCount} seats: ${answer.text.slice(0, 200)}`,
+        );
+        if (seats.length > 0) {
+          await sendReleaseLocksRequest(eventId);
+        }
+      }
+    }
+    return null;
+  }
+
+  // Gives locked seats back, so they are not held from other supporters.
+  async function sendReleaseLocksRequest(eventId) {
+    await siteRequest("DELETE", "/EDP/BestAvailable/PurgeLocks", { eventId });
+  }
+
+  // ---------------------------------------------------------------- basket
+
+  // Asks the site to put the locked seats in the basket at the adult price. A
+  // refusal releases the lock and ends the run.
+  async function sendBasketRequest(eventId, locked) {
+    const answer = await siteRequest("PUT", "/EDP/BestAvailable/ResaleSeats", {
+      EventId: eventId,
+      Seats: locked.seats.map((seat) => ({ Id: seat.Id, PriceClassId: priceClassFor(seat) })),
+      AreaId: locked.areaId,
+    });
+
+    if (answer.status !== 200) {
+      await sendReleaseLocksRequest(eventId);
+      throw stopRun(
+        `The site locked the seats but refused to put them in the basket (status ${answer.status}). ` +
+          "The lock was released.",
+      );
+    }
+  }
+
+  function priceClassFor(seat) {
+    const prices = seat.Prices ?? [];
+    const adult = prices.find((price) => price.PriceType === ADULT_PRICE_CLASS);
+    return (adult ?? prices[0])?.PriceType ?? ADULT_PRICE_CLASS;
+  }
+
+  // The number of items the site says are in the basket.
+  async function sendBasketCountRequest() {
+    const answer = await siteRequest("POST", "/Checkout/Basket/ItemsCount");
+    if (typeof answer.json !== "number") {
+      throw stopRun(`The site did not answer with a basket count: ${answerStart(answer.text)}`);
+    }
+    return answer.json;
+  }
+
+  // The site's own count is the proof that the tickets are in the basket (R5).
+  async function confirmBasketCountRose(ticketCount, basketBefore) {
+    const count = await sendBasketCountRequest();
+    if (count < basketBefore + ticketCount) {
+      throw stopRun(
+        `The site accepted the seats, but the basket holds ${count} items where ` +
+          `${basketBefore + ticketCount} were expected. Check the basket by hand.`,
+      );
+    }
+  }
+
+  // The whole minutes the basket still holds its tickets, or null.
+  async function sendBasketTimerRequest() {
+    const answer = await siteRequest("POST", "/Checkout/BasketTimer/RedesignSummaryTimer");
+    const seconds = answer.json?.SecondsRemaining;
+    return typeof seconds === "number" ? Math.floor(seconds / 60) : null;
+  }
+
+  // --------------------------------------------------------- site requests
+
+  // Sends one request to the ticketing site from the signed-in page and returns
+  // its status, text, and parsed JSON. A failure in transit is sent again with a
+  // growing wait and then ends the run; a refusal ends the run at once.
+  async function siteRequest(method, path, body) {
+    let lastFailure = "";
+
+    for (let attempt = 0; attempt <= TRANSIENT_RETRIES; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500 * 2 ** attempt));
+      }
+
+      let response;
+      try {
+        response = await fetch(SITE_ROOT + path, {
+          method,
+          headers: {
+            "X-Requested-With": "XMLHttpRequest",
+            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      } catch (error) {
+        lastFailure = String(error);
+        continue;
+      }
+
+      if (response.status >= 500) {
+        lastFailure = `status ${response.status}`;
+        continue;
+      }
+      if (response.status === 401 || response.status === 403 || response.status === 429) {
+        const refusal = stopRun(
+          `The ticketing site refused ${requestName(method, path)} (status ${response.status}).`,
+        );
+        refusal.refusedStatus = response.status;
+        throw refusal;
+      }
+
+      const text = await response.text();
+      const isPage = (response.headers.get("content-type") ?? "").includes("text/html");
+      if (response.redirected || isPage) {
+        throw stopRun(
+          `The ticketing site answered ${requestName(method, path)} with a page in place of data ` +
+            `(${response.url}). The sign-in has most likely lapsed, or the site moved you to its queue.`,
+        );
+      }
+
+      let json = null;
+      try {
+        json = text === "" ? null : JSON.parse(text);
+      } catch (error) {
+        json = null;
+      }
+      return { status: response.status, text, json };
+    }
+
+    throw stopRun(
+      `The ticketing site could not be reached after ${TRANSIENT_RETRIES + 1} tries ` +
+        `(${requestName(method, path)}: ${lastFailure}).`,
+    );
+  }
+
+  // A request as the stop reason names it: the method and the address without
+  // its query.
+  function requestName(method, path) {
+    return `${method} ${SITE_ROOT}${path.split("?")[0]}`;
+  }
+
+  // The start of a site answer, for a stop reason.
+  function answerStart(text) {
+    return text === "" ? "an empty answer" : `"${text.slice(0, 200)}"`;
+  }
+
+  function stopRun(message) {
+    const error = new Error(message);
+    error.isStopRun = true;
+    return error;
+  }
+
+  function logTiming(what, sinceMs) {
+    console.log(`Arsenal extension: ${what} ${Math.round(performance.now() - sinceMs)} ms after the tickets were listed`);
+  }
+
+  // Moves the tab to the basket page, from the page itself.
+  function openBasketPage() {
+    location.assign(BASKET_PAGE);
+  }
+
+  // ---------------------------------------------------------------- banner
+
+  let banner = null;
+
+  // Shows the banner at the top of the page, creating it on first use: the
+  // state's message, the monitor, an optional note, and the Stop button.
+  // `state` is "searching" (dark), "success" (green), or "stopped" (red). The
+  // monitor keeps its last totals when none are given. The banner is large
+  // enough to read from across a room.
+  function showBanner({ message, state = "searching", totals, note }) {
+    if (!banner) {
+      banner = createBanner();
+    }
+    if (totals) {
+      banner.totals = totals;
+    }
+    banner.text.textContent = `Arsenal extension: ${message}`;
+    banner.box.style.background = { searching: "#1f2937", success: "#15803d", stopped: "#b91c1c" }[state];
+    banner.stop.hidden = state !== "searching";
+    if (note) {
+      banner.note.textContent = note;
+      banner.note.hidden = false;
+    }
+    banner.showMonitor();
+    // The run is over in every other state, so the monitor stays as it ended.
+    if (state !== "searching") {
+      window.clearInterval(banner.monitorTimer);
+    }
+  }
+
+  function createBanner() {
+    document.getElementById(BANNER_ID)?.remove();
+
+    const box = document.createElement("div");
+    box.id = BANNER_ID;
+    box.style.cssText =
+      "position:fixed;top:12px;right:12px;z-index:2147483647;box-sizing:border-box;" +
+      "width:min(860px,calc(100vw - 24px));padding:24px 28px;" +
+      "border-radius:12px;font:26px/1.35 system-ui,sans-serif;color:#fff;background:#1f2937;" +
+      "box-shadow:0 6px 24px rgba(0,0,0,.4)";
+    const text = document.createElement("div");
+    text.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
+    // The monitor: time active, the count of accepted, refused, and closed
+    // searches, and the times the session came back from the waiting room.
+    const monitor = document.createElement("div");
+    monitor.id = "arsenal-extension-monitor";
+    monitor.style.cssText =
+      "margin-top:16px;padding-top:16px;border-top:2px solid rgba(255,255,255,.25);" +
+      "font-size:34px;font-weight:600;font-variant-numeric:tabular-nums";
+    const note = document.createElement("div");
+    note.style.cssText = "margin-top:12px;color:#fde68a";
+    note.hidden = true;
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.textContent = "Stop";
+    stop.style.cssText =
+      "margin-top:16px;padding:8px 28px;border:0;border-radius:8px;cursor:pointer;font:inherit";
+    // The page tells the service worker; flow.js ends the session at its next
+    // step or wait.
+    stop.addEventListener("click", () => {
+      stop.disabled = true;
+      chrome.runtime.sendMessage({ action: "stop" }).catch((error) => {
+        note.textContent = `The Stop could not reach the extension: ${error?.message ?? error}`;
+        note.hidden = false;
+      });
+    });
+    box.append(text, monitor, note, stop);
+    document.documentElement.append(box);
+
+    const made = { box, text, note, stop, totals: null, monitorTimer: null };
+    made.showMonitor = () => {
+      const totals = made.totals;
+      if (!totals) {
+        monitor.hidden = true;
+        return;
+      }
+      monitor.hidden = false;
+      const seconds = Math.floor((Date.now() - totals.startedAt) / 1000);
+      const clock =
+        (seconds >= 3600 ? `${Math.floor(seconds / 3600)}:` : "") +
+        `${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+      monitor.textContent =
+        `Active ${clock} · Accepted ${totals.accepted} · Refused ${totals.refused} · Closed ${totals.closed}` +
+        ` · Re-entered ${totals.reentries}`;
+    };
+    made.monitorTimer = window.setInterval(made.showMonitor, 1000);
+    return made;
+  }
+})();

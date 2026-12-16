@@ -1,7 +1,7 @@
 # Arsenal ticket extension
 
 This document describes the Chrome extension in this repository as it
-stands on 2026-12-15. The extension runs on a ticket page you already
+stands on 2026-12-16. The extension runs on a ticket page you already
 have open. It asks the ticketing site again and again whether tickets
 are listed, takes them the moment they are, puts them in the basket,
 and tells you so that you can check out. When the site sends the tab
@@ -76,9 +76,24 @@ searches on.
   room. It lasts between about 10 and 30 minutes, after which the site
   refuses every search and sends the tab back to the waiting room.
 - **Service worker**: the part of a Chrome extension that runs in the
-  background, outside any page. Here it shows the prompts, sends the
-  email request, raises the desktop notice, plays the rings, holds the
-  session, follows the pages the tab loads, and starts new runs.
+  background, outside any page. Here it runs everything the extension
+  does, from your click on the toolbar icon to the end: it shows the
+  prompts, calls the page steps one after the other,
+  waits the pause, follows the pages the tab loads, starts new runs,
+  plays the rings, raises the desktop notices, and sends the email
+  request.
+- **Page steps**: the small functions the service worker loads into the
+  ticket page and calls one at a time. Each does one thing in the page
+  and returns its answer: it sends one of the ticketing site's own
+  requests from your signed-in page, reads the page, or shows the
+  extension's messages on the page. The page steps send every request to the ticketing site.
+- **Page flow**: the script that, until 2026-12-16, the service worker
+  injected into the ticket page for each run, `content_arsenal.js`. It
+  ran the search loop, the lock, and the basket inside the page. The
+  page steps replaced it.
+- **Keep-awake**: a cheap call the service worker makes to Chrome every
+  20 seconds while it is searching or waiting for you, so that Chrome
+  does not stop the service worker for being idle.
 - **Session**: everything between your click on the toolbar icon and
   the end of the search, over as many runs as it takes. The service
   worker keeps the session's ticket count, email address, game, and
@@ -110,9 +125,7 @@ searches on.
 - **Re-entry**: a resume after the tab passed through the waiting
   room. A re-entry starts the refusal count afresh: the new run gets
   the refusal rest and the reload and restart again.
-- **Page flow**: the script the service worker injects into the ticket
-  page. It sends every request to the ticketing site.
-- **Banner**: the large box the page flow shows at the top of the
+- **Banner**: the large box the page steps show at the top of the
   ticket page, with the run's state, the monitor, and a Stop button.
 - **Monitor**: the line in the banner that shows how long the session
   has been active, how many checks the site accepted, refused, and
@@ -229,7 +242,7 @@ open. P11 was answered on 2026-12-15.
 - **R4. Every stop is loud.** Answers P5.
 - **R5. You are told only after the basket count has risen.** Answers
   P6.
-- **R6. Speed is measured.** The page flow logs how long each check
+- **R6. Speed is measured.** The page steps log how long each check
   took and how long after the tickets were listed the lock and the
   basket followed. Answers P1 and P3.
 - **R7. The extension stays a helper in your own browser.** It works
@@ -257,14 +270,15 @@ open. P11 was answered on 2026-12-15.
 The extension calls two external services: the ticketing site and the
 email web app. It sends nothing to the waiting room: there it reads
 only the tab's address, from Chrome's record of the pages the tab
-loads.
+loads. The keep-awake is a call to Chrome itself and reaches no
+service.
 
 The key to the ticketing site is your sign-in, and the requests need
 nothing else: none carries a token. The site gives each visitor a
 small allowance of searches and answers the rest with a refusal (P8).
 The allowance is not published; it was measured on 2026-12-13 at about
 5 searches a minute. The pace is the pause, set to 13 seconds in
-`content_arsenal.js`, which is about 4.5 checks a minute. Your entry
+`flow.js`, which is about 4.5 checks a minute. Your entry
 lasts between about 10 and 30 minutes (P11); after it the site refuses
 every search, the reload at the second refusal or the site itself moves
 the tab to the waiting room, and the return brings the tab back. Each
@@ -311,47 +325,85 @@ ticket 904 ms after the answer. Every request is listed in the
 
 ## Architecture
 
-The extension has two parts of its own. The service worker reacts to
-the toolbar icon, talks to the email web app, plays the rings, holds
-the session, and follows the tab through a reload and restart and a
-return. The page flow is injected into the ticket page for each run and
-talks to the ticketing site from there, so every request carries your
-sign-in and comes from the page you opened.
+The extension has two parts of its own. The service worker runs the
+session: the whole story is told, top to bottom, in one file,
+`flow.js`, as plain steps in order. The page steps run inside the ticket
+page and talk to the ticketing site from there, so every request
+carries your sign-in and comes from the page you opened. Read
+`flow.js` alone to know what the extension does and in which order;
+`page_steps.js`, `tab.js`, and `background.js` hold the mechanics
+([Appendix: files](#appendix-files)).
 
 A run goes through these stages. Each stage starts when the ticketing
 site answers the one before it.
 
 1. **Prompts.** The service worker asks for the ticket count and the
    email address in the active tab. A cancelled or invalid answer ends
-   the run before anything is sent.
-2. **Search.** The page flow reads the event number from the page's
-   address and verifies the exchange toggle: when the toggle is off,
-   the run ends at once and tells you to turn it on. It then sends one
-   check: a search of the ticket exchange for the wanted quantity, and
-   for seats together when the quantity is two.
-3. **Pause.** When the answer is empty, the page flow waits the pause
-   and searches again. This is the search loop, and it has no limit on
-   the number of checks.
+   the run before anything is sent. The event number is read from the
+   ticket page's address at this click and kept for the whole session.
+2. **Search.** The service worker loads the page steps into the ticket
+   page, shows the banner, and verifies the exchange toggle: when the
+   toggle is off, the run ends at once and tells you to turn it on. It
+   reads the basket count, then sends one check: a search of the ticket
+   exchange for the wanted quantity, and for seats together when the
+   quantity is two.
+3. **Pause.** When the answer is empty, the service worker waits the
+   pause, counted from the moment the page had the answer, and checks
+   again. The page reports how long before its reply it had the answer,
+   and both sides measure on a monotonic clock. This is the search loop, and it has no limit on the number of
+   checks.
 4. **Lock seats.** When the ticket exchange lists tickets, the page
-   flow asks the site to lock seats in the first listed area. If the
-   answer does not hold the wanted number of seats, someone else was
-   first: the page flow releases any partial lock, tries the next
-   listed area, and returns to the search loop when none is left.
-5. **Add to basket.** The page flow asks the site to put the locked
-   seats in the basket at the adult price.
-6. **Confirm basket.** The page flow asks for the basket count and
-   compares it with the count it read at the start of the run.
-7. **Tell you.** The page flow ends the session, the banner turns
-   green, the service worker plays the win ring, raises a desktop
-   notice, and sends the email, and the page flow opens the basket
-   page when the email request is answered.
+   steps ask the site at once to lock seats in the first listed area, in
+   the same call as the search. If the answer does not hold the wanted
+   number of seats, someone else was first: the page steps release any
+   partial lock and try the next listed area, and the run returns to
+   the search loop when none is left.
+5. **Add to basket.** In the same call, the page steps ask the site to
+   put the locked seats in the basket at the adult price.
+6. **Confirm basket.** In the same call, the page steps ask for the
+   basket count and compare it with the count read at the start of the
+   run.
+7. **Tell you.** The session ends first, so that nothing later can
+   report it lost or stopped. The banner turns green, the service
+   worker plays the win ring, raises a desktop notice, and sends the
+   email, and then the page moves itself to the basket page.
 
-A session holds the tab until it ends. The service worker keeps the
-session in Chrome's session storage from your answer to the prompts
-on, and the page flow hands it the totals after every check. When the
-tab moves to a new page, the run in the old page is gone. Each time a
-page of the tab has loaded, the service worker reads its address and
-acts:
+The search of stage 2 and stages 4 to 6 are a single call into the
+page: from the search answer to the basket count nothing goes back to
+the service worker.
+
+The extension clicks nothing on any page. Every step is one of the
+site's own requests, sent from your signed-in ticket page, or Chrome
+loading an address in the tab:
+
+| Step | Request or address loaded |
+|---|---|
+| Search (`sendSearchRequest`) | `GET EDP/Seats/AvailableResale`: which areas have ticket exchange seats for the event, the quantity, and whether they must be together |
+| Lock (`sendLockRequests`) | `POST EDP/BestAvailable/ResaleSeats`: hold that many seats in this area and price band for you |
+| Add to basket (`sendBasketRequest`) | `PUT EDP/BestAvailable/ResaleSeats`: put the held seats in the basket at this price class |
+| Basket count (`sendBasketCountRequest`) | `POST Checkout/Basket/ItemsCount`: how many items the basket holds |
+| Release a lock (`sendReleaseLocksRequest`) | `DELETE EDP/BestAvailable/PurgeLocks`: give back the seats held for you, after a partial lock or a refused basket request |
+| Basket timer (`sendBasketTimerRequest`) | `POST Checkout/BasketTimer/RedesignSummaryTimer`: how long the basket holds the tickets, for the email |
+| Open the ticket page (`navigateToTicketPage`) | `https://www.eticketing.co.uk/arsenal/EDP/Event/Index/` and the session's event number, loaded in the tab: the address the home page's **Find Tickets** link points to. The site completes its own sign-in callback on the way |
+| Reload and restart (`reloadTicketPage`) | The ticket page, reloaded by Chrome, at the second refused check of a run |
+| Open the basket page (`openBasketPage`) | `https://www.eticketing.co.uk/arsenal/Checkout/Basket`, loaded by the page itself once tickets are in the basket and the email is sent; by Chrome when the page is gone |
+
+Because the event number comes from the page you started on, a return
+always goes back to that game, not to whichever game the home page
+lists first. The only clicks are yours: the toolbar icon and the two
+prompts at the start, Stop on the banner, and **Join waiting Room** on
+the waiting room's bot check each time it appears. Every request is
+listed in the [Appendix: requests](#appendix-requests).
+
+A session holds the tab until it ends. The session lives in the
+service worker's memory, and Chrome's session storage keeps a note of
+it and its totals, so that a service worker that starts again can say
+that the session was lost. When the tab moves to a new page during a
+run, the run's page and its page steps are gone; the service worker
+notices from Chrome's report of the new page, or from a call into the
+old page that fails, and starts the return. During the return each
+step waits for a page of the tab to finish loading, and the service
+worker reads its address and acts:
 
 - **The game's ticket page:** resume.
 - **The bot check:** play the rejoin ring, raise a desktop notice that
@@ -371,15 +423,18 @@ on 2026-12-15 is in the
 
 The design rests on these decisions:
 
-- **The page flow sends the requests itself** (2026-12-13). The
+- **The extension sends the site's requests itself** (2026-12-13). The
   earlier design pressed the page's controls and read what the page
-  showed. Sending the page's own requests gives the page flow each
+  showed. Sending the page's own requests gives the extension each
   answer directly, which is the only reliable signal that a step has
   completed (R2). You asked on 2026-12-13 for steps that wait on the
   server and not on a timer.
 - **The lock is sent the moment tickets are listed.** The lock, not
   the basket, decides who gets the seats, so nothing stands between
-  the search answer and the lock request.
+  the search answer and the lock request. The search, the lock, the
+  basket request, and the basket count of one check run back to back
+  in one call into the page, with no trip to the service worker between
+  them (2026-12-16, kept from the page flow it replaced).
 - **Only the ticket exchange is searched** (2026-12-13, your
   decision). The site counts searches of both sources against one
   allowance: with two searches in each check, it accepted exactly one
@@ -391,7 +446,11 @@ The design rests on these decisions:
   is switched off during the run. When the page does not show the
   toggle, the run searches and the banner says so.
 - **The pause is a strict 13 seconds** (2026-12-13, your decision).
-  It is counted from the answer to the next search. A search every 13
+  It is counted from the moment the page had the answer to the next
+  search. Since 2026-12-16 the next search starts from the service
+  worker, so the time a reply takes from the page to the service worker
+  and the time Chrome takes to start the next call into the page are
+  added to each pause; they have not been measured yet. A search every 13
   seconds was never refused in the measurements, and a faster pace
   gains nothing: at 8 and at 10 seconds the site still accepted about
   5 a minute. A burst at the start is not used either; after a burst
@@ -400,10 +459,9 @@ The design rests on these decisions:
   more end the session** (R8, your decisions of 2026-12-13; the reload
   was added that evening, after sessions ended on two refusals a few
   minutes in, long before the entry expired). After a refused check
-  the page flow waits the refusal rest of 60 seconds. At the next
-  refused check, whenever it comes, the page flow hands the session's
-  totals to the service worker, which reloads the tab and resumes when
-  the ticket page has loaded again. The resumed run rests once more
+  the run waits the refusal rest of 60 seconds. At the next refused
+  check, whenever it comes, the service worker reloads the tab and
+  resumes when the ticket page has loaded again. The resumed run rests once more
   after a refused check, and its second refused check, the fourth of
   the entry, ends the session with a loud stop. When the reload lands
   in the waiting room, the return takes over. Until 2026-12-15 the
@@ -441,7 +499,9 @@ The design rests on these decisions:
   after the extension opened the ticket page, the session ends the
   same way.
 - **Stop, the toolbar icon, or closing the tab end a session for
-  good** (2026-12-15). The Stop button ends the session at the click.
+  good** (2026-12-15). The Stop button tells the service worker, which
+  ends the session at its next step or wait; a check that has locked
+  seats runs on to the basket first, so that no lock is left held.
   While the session waits outside a run, in the waiting room for
   example, the banner is not shown, and a click on the toolbar icon
   ends the session. Closing the tab ends it silently. Tickets in the
@@ -493,21 +553,79 @@ The design rests on these decisions:
   over a reload and restart and a resume, and the monitor and the email
   show it.
 - **Every stop reason is on the red banner** (2026-12-14, your
-  request). A stop names the request the site refused or answered
-  wrongly and quotes the start of the answer. A failure of the
-  service worker, when it starts a run or ends a session during a
-  return, shows the same red banner in the tab when the tab is on the
-  ticketing site, and raises a desktop notice. A ring that could not be
-  played is noted under the reason.
+  request. A stop names the request the site refused or answered
+  wrongly and quotes the start of the answer. The service worker shows
+  every stop the same way, during a run or during a return: the red
+  banner in the tab when the tab is on the ticketing site, and a desktop
+  notice. A ring that could not be played is noted under the reason.
 - **A session starts only on a click.** The extension declares no
   script that loads with the page. It holds a standing permission for
-  the ticketing site for one purpose: to start a new run in the tab
-  after a reload and restart or a return.
+  the ticketing site so that the service worker can call the page steps
+  in the tab for as long as the session runs, across a reload and
+  restart and a return.
+- **The story is told in one file** (2026-12-16, your request).
+  `flow.js` tells a session top to bottom as short, named steps: a plain
+  loop of check and pause, the waits for the site's answers, and the
+  return as a loop over the pages the tab loads. The page steps,
+  following the tab, and the service worker's plumbing sit in their own
+  files. Until 2026-12-16 the search loop ran in a script injected into
+  the page, the page flow (`content_arsenal.js`), and the return was a
+  set of handlers in `background.js`, one for each event of the tab.
+- **The extension clicks nothing** (2026-12-16, your decision). Every
+  step is one of the site's own requests or Chrome loading an address
+  in the tab, as the table above lists; the step names say which
+  (`send…Request`, `navigateToTicketPage`, `reloadTicketPage`). The
+  clicks are yours alone. A click on the toolbar icon during a run
+  raises a desktop notice that a run is already active; until
+  2026-12-16 it opened an alert in the page, which blocked the page.
+- **Every script goes through one gate** (2026-12-16). Every script the
+  extension runs in a page (the page steps, the banner, the red banner
+  of a stop, the prompts) goes through one function,
+  `injectIntoTicketSite` in `tab.js`. It runs a script only in one
+  document, named by its id, of `www.eticketing.co.uk`, and never in
+  the waiting room or on any other site (R7).
+- **Every step in the page has a time limit** (2026-12-16). Chrome
+  stops a service worker whose call to an extension API runs over 5
+  minutes, and a call into a page that Chrome has frozen, in its
+  back-and-forward cache, might never end. So each page step is raced
+  against the tab leaving the run's page, the tab closing, a page that
+  could not load, and Stop: the flow moves on to the return at once.
+  A step still going after 2 minutes answers as a failure and ends the
+  session with a loud stop that names the step. Stop does not cut a
+  check short: a check that has locked seats runs on to the basket.
+  The email request gives up after 25 seconds and counts as a failure
+  in transit, because Chrome stops a service worker that waits more
+  than 30 seconds for a fetch.
+- **The service worker stays awake while a session runs** (2026-12-16).
+  Chrome stops a service worker after 30 seconds without an event or a
+  call to an extension API, and the pause and the rests are longer
+  than that. While a session runs, the service worker calls
+  `chrome.runtime.getPlatformInfo` every 20 seconds, the pattern
+  Chrome documents for this, and stops when the last session ends. The
+  cost: the session lives in the service worker's memory, so a restart
+  of the service worker for any other reason loses it. The service
+  worker notes each running session in Chrome's session storage; when
+  it starts and finds such a note, as after a crash, it plays the ended
+  ring, raises a desktop notice that the session was lost, and shows
+  the red banner when the tab is on the ticketing site (G3). Chrome
+  empties session storage when Chrome or the extension restarts, so a
+  restart of Chrome, a Chrome update, or a reload of the extension ends
+  a session without that notice; the banner left in the page then no
+  longer changes. Local storage would catch those too, but would also
+  raise the notice for a tab that no longer exists after Chrome
+  restarts. Until 2026-12-16 the run lived in the page and the service
+  worker kept the session in session storage, so a sleeping service
+  worker lost nothing; the waits of a flow told in one file need the
+  service worker awake.
 
 A reader must know what the extension does not guarantee:
 
 - **The first listed area is taken as it comes.** The extension does
   not look at the price before it locks.
+- **A session lives in the service worker.** A restart of the service
+  worker during a session ends it; it does not carry on. The loud
+  notice comes after a crash of the service worker, not after a
+  restart of Chrome or a reload of the extension.
 - **A session holds the tab.** Closing the tab ends the session
   silently. Reloading the ticket page yourself leads to a resume.
   Taking the tab to any other page during a session ends it with a
@@ -524,7 +642,7 @@ Hover a node for its one-line explanation, where the viewer supports
 tooltips. Dashed arrows are the paths a session takes when the site
 refuses a check or moves the tab.
 
-⬜ you · 🟪 service worker · 🟩 page flow · 🟨 outside service
+⬜ you · 🟪 service worker (`flow.js`) · 🟩 page steps · 🟨 outside service
 
 ```mermaid
 %%{init: {"flowchart": {"rankSpacing": 34, "nodeSpacing": 34, "padding": 14, "subGraphTitleMargin": {"top": 2, "bottom": 6}}} }%%
@@ -532,7 +650,7 @@ flowchart LR
   ICON[Toolbar icon]:::edge --> ASK[Prompts]:::worker --> SEARCH
 
   subgraph LOOP[search loop]
-    SEARCH[Search]:::page -->|no tickets| PAUSE[Pause]:::page
+    SEARCH[Search]:::page -->|no tickets| PAUSE[Pause]:::worker
     PAUSE -->|again| SEARCH
   end
 
@@ -558,17 +676,17 @@ flowchart LR
 
   click ICON callback "You click the extension's icon on the ticket page; this starts a session and its first run"
   click ASK callback "The service worker asks for the ticket count, 1 or 2, and the email address, and keeps both for the session"
-  click SEARCH callback "One check: a search of the ticket exchange for the wanted quantity"
-  click PAUSE callback "A timed wait of 13 seconds; 60 seconds after a refused check, once before the reload and once after it, in each entry"
+  click SEARCH callback "One check: a search of the ticket exchange for the wanted quantity; when it lists tickets, the lock, basket, and count follow in the same call into the page"
+  click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer; 60 seconds after a refused check, once before the reload and once after it, in each entry"
   click RELOAD callback "At the second refused check the service worker reloads the tab; what the tab loads decides what follows"
   click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it"
   click BOT callback "Queue-it's check that a person is present: the rejoin ring plays every minute until you click Join waiting Room; the extension never clicks it"
   click ROOM callback "The queue in front of the site; the extension waits until the waiting room sends the tab back"
   click OPEN callback "The site showed its home page: the service worker opens the game's ticket page, at most 3 times in a row"
   click RESUME callback "A new run on the loaded ticket page with the session's ticket count, email, and totals; a re-entry after the waiting room"
-  click LOCK callback "Asks the site to hold seats in the first listed area; this is what takes them from other supporters"
-  click ADD callback "Asks the site to put the locked seats in the basket at the adult price"
-  click CONFIRM callback "Reads the basket count and compares it with the count at the start of the run"
+  click LOCK callback "Asks the site to hold seats in the first listed area, in the same call as the search; this is what takes them from other supporters"
+  click ADD callback "Asks the site to put the locked seats in the basket at the adult price, in the same call"
+  click CONFIRM callback "Reads the basket count, in the same call, and compares it with the count at the start of the run"
   click TELL callback "The session ends; green banner, win ring, desktop notice, email, and the basket page opens"
   click APP callback "A Google Apps Script deployment in your Google account that emails the address from the prompts"
   click STOP callback "Red banner with the reason, the ended ring, and a desktop notice; on the Login page or any page the return does not know, the reason names the address"
@@ -582,6 +700,13 @@ flowchart LR
 ```
 
 ### What was tested, and what was not
+
+The restructure of 2026-12-16, which moved the story into `flow.js` and
+the requests into the page steps, has not run in Chrome. It was checked
+by reading the code and in a simulation outside the repository that
+replaced Chrome's APIs and the ticket page with scripted stand-ins; the
+requests themselves are unchanged. Everything below was tested on the
+code before it.
 
 Tested on the live site on 2026-12-13, with the page flow run in the
 signed-in page and the service worker replaced by a recorder:
@@ -637,16 +762,21 @@ at all: every check of them so far is a reading of the code.
 
 ### Next steps
 
-1. **Let an entry run out during a session,** once with the bot check
+1. **Load the restructured extension and run one session,** to check
+   the page steps, the keep-awake over a long pause, and the Stop
+   button before anything else. Measure the time from one search to
+   the next from the page's log, to learn how much the trips between
+   the page and the service worker add to the 13-second pause.
+2. **Let an entry run out during a session,** once with the bot check
    and once without, to test the return, the rejoin ring, and the
    re-entry count.
-2. **Run the loaded extension once on a game with tickets listed,**
+3. **Run the loaded extension once on a game with tickets listed,**
    to test the email for tickets in the basket.
-3. **Learn whether the lock counts against the allowance.** At the
+4. **Learn whether the lock counts against the allowance.** At the
    13-second pace little of the allowance is spare, and a refused lock
    ends the run today.
-4. **Take a pair** on a game that lists one (P9).
-5. **Try it on a busy game.**
+5. **Take a pair** on a game that lists one (P9).
+6. **Try it on a busy game.**
 
 Live sessions follow these rules:
 
@@ -677,12 +807,14 @@ Live sessions follow these rules:
 
 | File | Part | What it holds |
 |---|---|---|
-| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications`, `alarms`, `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com` and `www.eticketing.co.uk` |
-| `background.js` | Service worker | The prompts, the session, the injection of the page flow, the email request, the desktop notices, the rings, the reload and restart, and the return |
+| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications`, `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com` and `www.eticketing.co.uk`. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
+| `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the refusal and closed exchange rules, the return, the bot check wait, and the endings. Read this file first |
+| `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page, the banner with its Stop button, and the time limit of a step |
+| `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page goes through, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
+| `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, the desktop notices, the rings, the email request, the keep-awake, the note of a running session in storage, and the notice of a lost session |
 | `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the three rings |
 | `config.js` | Service worker | The email web app's address, the shared secret, and the default address of the email prompt. Git ignores this file |
 | `config.example.js` | Service worker | The shape of `config.js`, without values |
-| `content_arsenal.js` | Page flow | The search loop, the lock, the basket, the banner, and the settings |
 | `football.png` | Toolbar icon | The icon image |
 | `email_web_app/Code.gs` | Email web app | The code deployed in Google Apps Script |
 | `email_web_app/new_secret.mjs` | Email web app | Makes a new shared secret, writes it to `config.js`, and copies it for the script property |
@@ -707,7 +839,8 @@ Cancelling either prompt ends the run without an alert.
 
 ### Settings <a id="appendix-settings"></a>
 
-The settings are constants at the top of `content_arsenal.js`.
+The settings are constants at the top of `flow.js`, unless the table
+names another file.
 
 | Setting | Value | Meaning |
 |---|---|---|
@@ -717,9 +850,12 @@ The settings are constants at the top of `content_arsenal.js`.
 | `CLOSED_ALLOWED` | 4 | Closed exchange answers in a session; the last one ends it |
 | `REFUSALS_ALLOWED` | 1 | Refused checks the run rests after, counted from the last reload; the next one reloads the page or ends the session |
 | `RELOADS_ALLOWED` | 1 | Times a session reloads the page and restarts in each entry |
-| `TRANSIENT_RETRIES` | 3 | Times a request that failed in transit is sent again |
-| `RETURNS_ALLOWED`, in `background.js` | 3 | Times in a row the service worker opens the ticket page and the site shows its home page, before the session ends |
-| `BOT_CHECK_RING_MINUTES`, in `background.js` | 1 minute | How often the rejoin ring plays again while the tab stays on the bot check |
+| `TRANSIENT_RETRIES`, in `page_steps.js` | 3 | Times a request that failed in transit is sent again |
+| `RETURNS_ALLOWED` | 3 | Times in a row the service worker opens the ticket page and the site shows its home page, before the session ends |
+| `BOT_CHECK_RING_MS` | 60 seconds | How often the rejoin ring plays again while the tab stays on the bot check |
+| `KEEP_AWAKE_MS`, in `background.js` | 20 seconds | How often the keep-awake calls Chrome while a session runs |
+| `STEP_LIMIT_MS`, in `tab.js` | 2 minutes | The longest one page step may take before it answers as a failure; the service worker gives up 10 seconds later for a page that cannot answer |
+| `EMAIL_TIMEOUT_MS`, in `background.js` | 25 seconds | How long one email request waits for its answer before it counts as a failure in transit |
 | `RINGS`, in `ring.js` | Win: four rising notes, three times, 2.4 seconds. Ended: three falling notes, twice, 2.8 seconds. Rejoin: six notes alternating high and higher, four times, 3.0 seconds | The notes, pace, and volume of the three rings |
 
 `RESTART_WAIT_MS`, the 30-second wait between the reload and the
@@ -802,7 +938,7 @@ search to the next.
 ### Pages of a return <a id="appendix-return"></a>
 
 The service worker tells the pages apart by the address of the page
-the tab has finished loading, in `placeOf` in `background.js`. It
+the tab has finished loading, in `placeOf` in `tab.js`. It
 checks them in this order.
 
 | Page | Address | What the service worker does |
@@ -846,7 +982,7 @@ page's address directly, without clicking anything on the home page.
 
 ### Page elements <a id="appendix-page-elements"></a>
 
-| Element | How the page flow finds it |
+| Element | How the page steps find it |
 |---|---|
 | Exchange toggle | The checkbox with id `ResaleTicketsLabel` |
 | Game name, for the email | The heading with class `eventinfo__name` |
@@ -868,11 +1004,12 @@ app's `/exec` address:
 | `subject` | `Arsenal tickets in basket`, followed by the signed-in user |
 | `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the attempts (searches sent), the failures (searches refused), the closed exchange answers, and the re-entries |
 
-A request that fails in transit, or with a server error, is sent again
-up to twice with a growing wait. The web app answers `{"ok": true}`
+A request that fails in transit, gets no answer within 25 seconds, or
+fails with a server error is sent again up to twice with a growing
+wait. The web app answers `{"ok": true}`
 when it sent the email and `{"ok": false}` with the reason when it did
 not; a refusal by the web app is final.
-The page flow shows a failed email in the banner.
+The banner shows a failed email.
 
 ### The earlier design <a id="appendix-earlier-design"></a>
 
