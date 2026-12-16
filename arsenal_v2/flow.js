@@ -478,14 +478,22 @@ async function waitForPersonInWaitingRoom(session, page, { ring }) {
     // Your click, then the queue, move the tab on; the monitor is shown on
     // each page of the waiting room the tab loads meanwhile.
 
-    await chrome.scripting.executeScript({
+    const [injection] = await chrome.scripting.executeScript({
       target: { tabId: session.tabId },
 
       func: () => {
         console.log("I am clicking");
-        document.querySelector('.botdetect-button')?.click();
+        const button = document.querySelector('.botdetect-button');
+        button?.click();
+        return { clicked: Boolean(button), url: location.href };
       },
     });
+    const clickResult = injection?.result;
+    console.log(
+      `Arsenal extension: tab ${session.tabId} waiting-room click: ` +
+        (clickResult?.clicked ? "button found and clicked" : "no .botdetect-button found, nothing clicked") +
+        ` on ${clickResult?.url ?? "an unknown page"}.`,
+    );
     await waitUntilTabLeavesWaitingRoom(session, page, (roomPage) => showWaitingRoomMonitor(session, roomPage));
   } finally {
     chrome.notifications.clear(noticeId);
