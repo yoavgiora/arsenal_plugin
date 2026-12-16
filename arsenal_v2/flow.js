@@ -432,6 +432,14 @@ async function waitForPersonInWaitingRoom(session, page, { ring }) {
   try {
     // Your click, then the queue, move the tab on; the monitor is shown on
     // each page of the waiting room the tab loads meanwhile.
+
+    await chrome.scripting.executeScript({
+      target: { tabId: session.tabId },
+
+      func: () => {
+        document.querySelector('.botdetect-button')?.click()
+      },
+    });
     await waitUntilTabLeavesWaitingRoom(session, page, (roomPage) => showWaitingRoomMonitor(session, roomPage));
   } finally {
     chrome.notifications.clear(noticeId);
