@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Arsenal Ticket Basket v2",
+  "version": "2.0",
+  "description": "Waits for tickets on the Arsenal ticket page, adds one or two to the basket, and emails you.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "notifications",
+    "alarms",
+    "storage",
+    "offscreen",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "https://script.google.com/*",
+    "https://www.eticketing.co.uk/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Arsenal Ticket Basket v2",
+    "default_icon": {
+      "72": "football.png"
+    }
+  },
+  "icons": {
+    "72": "football.png"
+  }
+}
