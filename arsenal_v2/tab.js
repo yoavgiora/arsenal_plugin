@@ -4,9 +4,10 @@
 
 const TICKET_HOST = "www.eticketing.co.uk";
 const SITE_ROOT = "/arsenal";
-// The site's waiting room, run by Queue-it. The extension never injects into
-// it, never clicks in it, and holds no permission for it: it reads only the
-// tab's address there, from Chrome's webNavigation events.
+// The site's waiting room, run by Queue-it. The extension runs only two
+// scripts there, through the gate injectIntoWaitingRoom below: the
+// display-only monitor, and the clicker that answers the bot check and the
+// presence check.
 const WAITING_ROOM_HOST = "hd-queue.eticketing.co.uk";
 // The site's sign-in service, which completes the sign-in callback by itself.
 const SIGN_IN_HOST = "web-identity.tmtickets.co.uk";
@@ -455,23 +456,22 @@ async function tabFrame(tabId) {
   return chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null);
 }
 
-// Shows a stop reason in the tab as the red banner, in whatever page of the
-// ticketing site the tab shows, so that every reason is read on the page.
-// Any other page, the waiting room above all, keeps only the console line and
-// the desktop notice.
+// The two scripts allowed in the waiting room.
+const WAITING_ROOM_SCRIPTS = new Set([waitingRoomMonitor, waitingRoomClicker]);
+
 // The waiting room's gate: the only way a script reaches a page of
-// hd-queue.eticketing.co.uk. It runs one function, the display-only
-// waitingRoomMonitor of waiting_room_monitor.js, in one document named by its
-// id, and takes no other script: only the totals the monitor shows.
-async function showOnWaitingRoom(tabId, page, totals) {
+// hd-queue.eticketing.co.uk. It runs one of WAITING_ROOM_SCRIPTS, the
+// display-only monitor (waiting_room_monitor.js) or the clicker
+// (waiting_room_clicker.js), in one document named by its id, and refuses
+// every other script.
+async function injectIntoWaitingRoom(tabId, page, injection) {
   if (!page?.documentId || hostOf(page.url) !== WAITING_ROOM_HOST) {
     throw new Error(`the tab is not in the waiting room (${pageAddress(page?.url)}); nothing was run there`);
   }
-  return chrome.scripting.executeScript({
-    target: { tabId, documentIds: [page.documentId] },
-    func: waitingRoomMonitor,
-    args: [totals],
-  });
+  if (!WAITING_ROOM_SCRIPTS.has(injection.func)) {
+    throw new Error("only the monitor and the clicker run in the waiting room; nothing was run there");
+  }
+  return chrome.scripting.executeScript({ ...injection, target: { tabId, documentIds: [page.documentId] } });
 }
 
 // Shows the monitor in a page of the waiting room. The monitor is display
@@ -479,12 +479,36 @@ async function showOnWaitingRoom(tabId, page, totals) {
 // logged and the wait goes on.
 async function showWaitingRoomMonitor(session, page) {
   try {
-    await withTimeLimit(showOnWaitingRoom(session.tabId, page, session.totals));
+    await withTimeLimit(
+      injectIntoWaitingRoom(session.tabId, page, { func: waitingRoomMonitor, args: [session.totals] }),
+    );
   } catch (error) {
     console.warn(`Arsenal extension: the waiting room monitor could not be shown on ${pageAddress(page.url)}`, error?.message ?? error);
   }
 }
 
+// Starts the clicker in a page of the waiting room. It clicks "Join waiting
+// Room" and "Yes, I'm here" whenever the page shows them, and reports each
+// click to the service worker. A page it cannot reach is logged and the wait
+// goes on.
+async function startWaitingRoomClicker(session, page) {
+  try {
+    const [injection] = await withTimeLimit(injectIntoWaitingRoom(session.tabId, page, { func: waitingRoomClicker }));
+    if (injection?.result?.started) {
+      console.log(`Arsenal extension: tab ${session.tabId} waiting-room clicker watching ${pageAddress(page.url)}.`);
+    }
+  } catch (error) {
+    console.warn(
+      `Arsenal extension: tab ${session.tabId} waiting-room clicker could not start on ${pageAddress(page.url)}: ` +
+        (error?.message ?? error),
+    );
+  }
+}
+
+// Shows a stop reason in the tab as the red banner, in whatever page of the
+// ticketing site the tab shows, so that every reason is read on the page.
+// Any other page, the waiting room above all, keeps only the console line and
+// the desktop notice.
 async function showStopOnPage(tabId, reason, totals, note) {
   const frame = await tabFrame(tabId);
   if (!frame || hostOf(frame.url) !== TICKET_HOST) {

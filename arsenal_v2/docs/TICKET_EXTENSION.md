@@ -73,6 +73,9 @@ searches on.
   you to click **Join waiting Room** before you join the queue. It is
   Queue-it's check that a person is present; its challenge type is
   `botdeflector`. The waiting room shows it only at some times.
+- **Presence check**: a prompt, "Still here?", that the waiting room
+  shows over a page some time after the page loads. It asks you to
+  click **Yes, I'm here** to confirm that you are still waiting.
 - **Entry**: your admission to the ticketing site through its waiting
   room. It lasts between about 10 and 30 minutes, after which the site
   refuses every search and sends the tab back to the waiting room.
@@ -149,14 +152,19 @@ searches on.
   line that says the same.
 - **Waiting room monitor**: a box the extension shows at the top of
   each page of the waiting room while a session waits there. It is
-  display only: it says whether the room waits for your click on
-  **Join waiting Room**, whether you are in the queue, or whether the
-  captcha timed out, and shows the monitor's numbers. It takes no
-  clicks and changes nothing in the page.
+  display only: it says whether the page shows **Join waiting
+  Room**, whether you are in the queue, or whether the captcha timed
+  out, and shows the monitor's numbers. It takes no clicks and
+  changes nothing in the page.
+- **Waiting room clicker**: a script the extension runs in each page
+  of the waiting room while a session waits there (2026-12-16). For
+  as long as the page is open it clicks **Join waiting Room** on the
+  bot check and **Yes, I'm here** on the presence check whenever the
+  page shows them, and the service worker logs each click.
 - **Ring**: a short tune the service worker plays. The win ring, a
   quick rising chime, means tickets are in the basket. The ended ring,
   a slow falling buzz, means the session ended without tickets, or,
-  once, that the waiting room needs your click. Until 2026-12-16 a
+  once, that the tab is in the waiting room. Until 2026-12-16 a
   third ring, the rejoin ring, a fast high trill, asked for that click.
 - **Loud stop**: what happens when a session ends without tickets:
   the banner turns red and gives the reason, the ended ring plays, and
@@ -193,8 +201,9 @@ The extension deliberately does not aim at the following:
   within a session the service worker
   starts new runs after a reload and restart or a return
   (2026-12-15).
-- It never answers the bot check. You click **Join waiting Room**
-  yourself (R7).
+- It does not solve a captcha. Since 2026-12-16 it answers the bot
+  check and the presence check, through the waiting room clicker
+  (R7); a captcha stays yours.
 - It does not prefer better seats. Until 2026-12-12 it sorted the
   results by price, highest first, because dearer seats are usually
   better. You decided on 2026-12-12 that getting any pair comes first,
@@ -251,8 +260,10 @@ was answered on 2026-12-16 and P11 on 2026-12-15.
   waiting room, and waiting does not bring it back; you must join the
   waiting room again. Until 2026-12-15 this ended the session, and you
   had to rejoin, open the game, and start again. Threatens G1 and G3.
-  Answered on 2026-12-15 by R10, with one limit: when the waiting room
-  shows its bot check, you must click **Join waiting Room** yourself.
+  Answered on 2026-12-15 by R10, with one limit until 2026-12-16:
+  when the waiting room showed its bot check, you had to click **Join
+  waiting Room** yourself. Since then the waiting room clicker clicks
+  it.
 
 ## Requirements
 
@@ -271,11 +282,14 @@ was answered on 2026-12-16 and P11 on 2026-12-15.
   basket followed. Answers P1 and P3.
 - **R7. The extension stays a helper in your own browser.** It works
   only in your signed-in tab, it sends only requests the ticket page
-  itself sends, it does not get around any check the site makes on its
-  visitors, and it never checks out or pays. It never clicks, fills,
-  or scripts anything in the waiting room: the bot check is yours to
-  pass. The only thing it runs there is the display-only waiting room
-  monitor.
+  itself sends, and it never checks out or pays. On the ticketing site
+  it clicks nothing. In the waiting room it runs two scripts and no
+  other: the display-only waiting room monitor, and the waiting room
+  clicker, which answers the bot check and the presence check
+  (2026-12-16, your decision). A captcha stays yours. Until
+  2026-12-16 R7 also said that the extension does not get around any
+  check the site makes on its visitors and never clicks in the
+  waiting room; the clicker gets around those two checks.
 - **R8. Refusals are kept to the minimum.** The pace is one the site
   does not refuse. A refused check gets one long rest, the next one
   a reload and restart, and after that reload the second refused
@@ -369,7 +383,7 @@ site answers the one before it.
    ticket page's address at this click and kept for the whole session.
    When you click the icon in the waiting room, the start window asks
    for the event number as well, and the session begins with the
-   return: it waits for your click on **Join waiting Room**, and stage 2
+   return: the waiting room clicker clicks **Join waiting Room**, and stage 2
    starts when the return brings the game's ticket page.
 2. **Search.** The service worker loads the page steps into the ticket
    page, shows the banner, and verifies the exchange toggle: when the
@@ -434,7 +448,7 @@ basket, or basket count request is never cut off.
 The count is kept for the whole session: it carries over a reload and
 restart and a re-entry. The monitor and the email show it.
 
-The extension clicks nothing on any page. Every step is one of the
+On the ticketing site the extension clicks nothing. Every step is one of the
 site's own requests, sent from your signed-in ticket page, or Chrome
 loading an address in the tab:
 
@@ -452,10 +466,12 @@ loading an address in the tab:
 
 Because the event number comes from the page you started on, a return
 always goes back to that game, not to whichever game the home page
-lists first. The only clicks are yours: the toolbar icon and the two
-prompts at the start, or the toolbar icon and the start window's OK in
-the waiting room, Stop on the banner, and **Join waiting Room** on
-the waiting room's bot check each time it appears. Every request is
+lists first. Your clicks are the toolbar icon and the two prompts at
+the start, or the toolbar icon and the start window's OK in the
+waiting room, Stop on the banner, and a captcha. The extension's own
+clicks are in the waiting room alone: the waiting room clicker clicks
+**Join waiting Room** and **Yes, I'm here** each time one appears.
+Every request is
 listed in the [Appendix: requests](#appendix-requests).
 
 A session holds the tab until it ends. The session lives in the
@@ -470,9 +486,11 @@ worker reads its address and acts:
 
 - **The game's ticket page:** resume.
 - **Any page of the waiting room, the bot check or the queue:** play
-  the ended ring once, raise a desktop notice that asks you to click
-  **Join waiting Room**, show **CLICK** on the toolbar icon, and wait
-  until the tab leaves the waiting room.
+  the ended ring once, raise a desktop notice that the extension
+  clicks **Join waiting Room** and **Yes, I'm here** and that a
+  captcha is yours, show **CLICK** on the toolbar icon, start the
+  waiting room clicker and the monitor on each page of the waiting
+  room the tab loads, and wait until the tab leaves the waiting room.
 - **The home page:** open the game's ticket page, up to 3 times in a
   return; after that, pass it over like any other page.
 - **Any other page, or a page that could not load:** pass it over and
@@ -549,13 +567,24 @@ The design rests on these decisions:
   address with the event number the session started on, which is what
   the home page's **Find Tickets** link does; the page's quantity
   control is not needed, because the search carries the ticket count.
-- **The bot check is yours** (2026-12-15, your decision). On the bot
-  check the extension waits for you to click **Join waiting Room**. The
-  page is the site's check that a person is present, and a click from
-  the extension would defeat it, which R7 rules out. Until 2026-12-16
-  the extension ran nothing in the waiting room and held no permission
-  for it; since then it shows the display-only monitor there, and
-  nothing else.
+- **The extension answers the waiting room's checks** (2026-12-16,
+  your decision). The waiting room clicker clicks **Join waiting
+  Room** on the bot check and **Yes, I'm here** on the presence check.
+  The page shows either button some time after it loads, so the
+  clicker looks again whenever the page changes; it clicks a button
+  once while it shows, and again when it shows again after hiding.
+  Each click is logged in the service worker's console. It runs in
+  each page of the waiting room the tab loads, in that document alone
+  and with the same time limit as the monitor, so that a page the tab
+  has left cannot hold the return. The risk: Queue-it may take
+  automatic answers for a bot, ask for more captchas, or drop the
+  place in the queue. Removing the clicker call in
+  `waitForPersonInWaitingRoom` switches it off.
+- **The bot check was yours** (2026-12-15, your decision; superseded
+  on 2026-12-16 by the waiting room clicker). On the bot check the
+  extension waited for you to click **Join waiting Room**, because the
+  page is the site's check that a person is present and a click from
+  the extension would defeat it, which R7 then ruled out.
 - **A display-only monitor in the waiting room** (2026-12-16, your
   decision), so that you can see from the page what the session waits
   for. The manifest holds a site permission for
@@ -563,25 +592,27 @@ The design rests on these decisions:
   extension is loaded or updated. On every page of the waiting room
   the tab loads while a session waits there, including a session
   started from the start window, the service worker shows a box at the
-  top of the page: "Waiting for you to click Join waiting Room" while
-  the page shows that button, "You clicked: in the queue" after it,
+  top of the page: "Join waiting Room is showing" while the page
+  shows that button, "In the queue" after it,
   and "The captcha timed out: click Get a new place in the queue" on
   Queue-it's error page, with the monitor's numbers below. The box
   reads the page's text whenever the page changes, takes no clicks
   (`pointer-events: none`), and changes, clicks, focuses, or fills
-  nothing of the page. It goes through its own gate, `showOnWaitingRoom`
-  in `tab.js`, which runs only the monitor function
-  (`waiting_room_monitor.js`) and nothing else; the page steps, the
-  prompts, and every request stay on the ticketing site. The risk:
+  nothing of the page. It goes through the waiting room's own gate,
+  `injectIntoWaitingRoom` in `tab.js`, which runs only the monitor
+  and the waiting room clicker; the page steps, the prompts, and
+  every request stay on the ticketing site. The risk:
   Queue-it's bot check may treat a page that holds an extension's
   element as less likely to be a person, and ask for more captchas or
-  block the visit. Removing the site permission from `manifest.json`
-  and the monitor call in `waitForPersonInWaitingRoom` switches it
-  off; the badge and the notice stay.
+  block the visit. Removing the monitor call in
+  `waitForPersonInWaitingRoom` switches it off; removing the site
+  permission from `manifest.json` switches off the clicker as well.
+  The badge and the notice stay.
 - **One sound and a badge in the waiting room** (2026-12-16, your
   decision). When the tab reaches the waiting room, the ended ring
-  plays once, and a desktop notice asks you to click **Join waiting
-  Room**; it stays until the tab leaves the waiting room. The toolbar
+  plays once, and a desktop notice says that the extension clicks
+  **Join waiting Room** and **Yes, I'm here** and that a captcha is
+  yours; it stays until the tab leaves the waiting room. The toolbar
   icon shows **CLICK** for the whole time the tab is on any page of
   `hd-queue.eticketing.co.uk`, and **ON** while a run searches. In the
   live test the button showed on a second waiting room page, which the
@@ -701,15 +732,16 @@ The design rests on these decisions:
   show, without a ring, since you are at the screen. The first run
   starts on the game's ticket page, with the banner "Started from the
   waiting room."; it is not counted as a re-entry. In the waiting
-  room's page only the display-only monitor is shown; no prompt opens
+  room's pages only the monitor and the waiting room clicker run; no prompt opens
   there, because a prompt would stop the page's own scripts. A click
   on the icon while such a
   session waits ends it, as for any waiting session.
-- **The extension clicks nothing** (2026-12-16, your decision). Every
-  step is one of the site's own requests or Chrome loading an address
-  in the tab, as the table above lists; the step names say which
-  (`send…Request`, `navigateToTicketPage`, `reloadTicketPage`). The
-  clicks are yours alone. A click on the toolbar icon during a run
+- **The extension clicks nothing on the ticketing site** (2026-12-16,
+  your decision). Every step there is one of the site's own requests
+  or Chrome loading an address in the tab, as the table above lists;
+  the step names say which (`send…Request`, `navigateToTicketPage`,
+  `reloadTicketPage`). Its only clicks are the waiting room
+  clicker's, in the waiting room. A click on the toolbar icon during a run
   raises a desktop notice that a run is already active; until
   2026-12-16 it opened an alert in the page, which blocked the page.
 - **Every script goes through one gate** (2026-12-16). Every script the
@@ -718,8 +750,8 @@ The design rests on these decisions:
   function, `injectIntoTicketSite` in `tab.js`. It runs a script only
   in one document, named by its id, of `www.eticketing.co.uk`, and
   never in the waiting room or on any other site (R7). The waiting
-  room has a separate, narrower gate, `showOnWaitingRoom`, which runs
-  only the waiting room monitor.
+  room has a separate, narrower gate, `injectIntoWaitingRoom`, which
+  runs only the waiting room monitor and the waiting room clicker.
 - **Every step in the page has a time limit** (2026-12-16). Chrome
   stops a service worker whose call to an extension API runs over 5
   minutes, and a call into a page that Chrome has frozen, in its
@@ -799,7 +831,7 @@ flowchart LR
 
   subgraph BACK[return]
     LOADED[Page loaded]:::worker -->|bot check| BOT[Bot check]:::ext
-    BOT -->|your click| ROOM[Waiting room]:::ext
+    BOT -->|clicker| ROOM[Waiting room]:::ext
     LOADED -->|queue| ROOM
     ROOM -->|your turn| LOADED
     LOADED -->|home page| OPEN[Open ticket page]:::worker
@@ -817,7 +849,7 @@ flowchart LR
   click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer; 60 seconds after a refused check, once before the reload and once after it, in each entry"
   click RELOAD callback "At the second refused check the service worker reloads the tab; what the tab loads decides what follows"
   click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it; any other page is passed over, and 2 minutes without a new page ring once"
-  click BOT callback "Queue-it's check that a person is present: the ended ring plays once, a notice asks you to click Join waiting Room, and the icon shows CLICK; the extension never clicks it"
+  click BOT callback "Queue-it's check that a person is present: the ended ring plays once, the icon shows CLICK, and the waiting room clicker clicks Join waiting Room; a captcha is yours"
   click ROOM callback "The queue in front of the site; the extension waits until the waiting room sends the tab back"
   click OPEN callback "The site showed its home page: the service worker opens the game's ticket page, at most 3 times in a return"
   click RESUME callback "A new run on the loaded ticket page with the session's ticket count, email, and totals; a re-entry after the waiting room"
@@ -917,8 +949,8 @@ belongs to the test, not to the design.
 
 Not yet tested: the email for tickets in the basket sent by the
 service worker itself, a pair (P9), the timeout rule, a lapsed
-sign-in, whether the lock counts against the allowance, and a start
-from the waiting room. The return has run in Chrome only up to the
+sign-in, whether the lock counts against the allowance, a start
+from the waiting room, and the waiting room clicker. The return has run in Chrome only up to the
 sign-out step, and the resume not at all.
 
 ### Next steps
@@ -965,13 +997,14 @@ Live sessions follow these rules:
 
 | File | Part | What it holds |
 |---|---|---|
-| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications`, `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor alone. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
+| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications`, `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor and, since 2026-12-16, the waiting room clicker. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
 | `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the refusal and closed exchange rules, the return, the bot check wait, and the endings. Read this file first |
 | `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page, the banner with its Stop button, and the time limit of a step |
-| `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page of the ticketing site goes through, the waiting room's own gate for the monitor, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
+| `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page of the ticketing site goes through, the waiting room's own gate for the monitor and the clicker, the start of each, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
 | `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, opening the start window and checking its answer again, the desktop notices, the rings, the email request, the keep-awake, the note of a running session in storage, and the notice of a lost session |
 | `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the two rings |
-| `waiting_room_monitor.js` | Waiting room | The display-only waiting room monitor, the only function the extension runs in the waiting room |
+| `waiting_room_monitor.js` | Waiting room | The display-only waiting room monitor, one of the two functions the extension runs in the waiting room |
+| `waiting_room_clicker.js` | Waiting room | The waiting room clicker, the other function the extension runs in the waiting room: it clicks **Join waiting Room** and **Yes, I'm here** and reports each click to the service worker |
 | `start.html`, `start.js` | Start window | The window that asks for the game, the ticket count, and the email address when you start in the waiting room, and checks them |
 | `config.js` | Service worker | The email web app's address, the shared secret, and the default address of the email prompt. Git ignores this file |
 | `config.example.js` | Service worker | The shape of `config.js`, without values |
@@ -1120,7 +1153,7 @@ checks them in this order.
 
 | Page | Address | What the service worker does |
 |---|---|---|
-| Bot check | `hd-queue.eticketing.co.uk`, path starting `/softblock` | Plays the ended ring once, raises a desktop notice that asks you to click **Join waiting Room**, and shows **CLICK** on the toolbar icon until the tab leaves `hd-queue.eticketing.co.uk`. Shows the waiting room monitor on each page of the waiting room. It never clicks the button and runs nothing else there |
+| Bot check | `hd-queue.eticketing.co.uk`, path starting `/softblock` | Plays the ended ring once, raises a desktop notice that the extension clicks **Join waiting Room** and **Yes, I'm here**, and shows **CLICK** on the toolbar icon until the tab leaves `hd-queue.eticketing.co.uk`. Starts the waiting room clicker and shows the waiting room monitor on each page of the waiting room, and runs nothing else there |
 | Queue | Any other page of `hd-queue.eticketing.co.uk` | Treated as the bot check, since the button can show here too (seen live on 2026-12-16); the ring plays only once in a return. The tab passing through either page makes the next resume a re-entry |
 | Ticket page | `www.eticketing.co.uk/arsenal/EDP/Event/Index/` and the session's event number, any query | Resumes |
 | Home page | `www.eticketing.co.uk/arsenal/`, any query | Opens the ticket page, up to 3 times in a return; after that it is passed over |
@@ -1171,11 +1204,13 @@ page's address directly, without clicking anything on the home page.
 
 ### Page elements <a id="appendix-page-elements"></a>
 
-| Element | How the page steps find it |
+| Element | How it is found |
 |---|---|
 | Exchange toggle | The checkbox with id `ResaleTicketsLabel` |
 | Game name, for the email | The heading with class `eventinfo__name` |
 | Signed-in user, for the email | Classes `myaccount__user` and `myaccount__membership` in the account menu |
+| **Join waiting Room**, for the waiting room clicker | The button with class `botdetect-button` |
+| **Yes, I'm here**, for the waiting room clicker | The button with id `buttonConfirmVisitorPresence` |
 
 Until 2026-12-13 the page flow also took regular sale seats by
 pressing the page's controls. That path was removed with the regular

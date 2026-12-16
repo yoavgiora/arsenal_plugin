@@ -2,10 +2,12 @@
 // the toolbar icon until tickets are in the basket or a loud stop. Read this
 // file alone to know what the extension does, in order.
 //
-// The extension clicks nothing on any page. Every step is either one of the
-// site's own requests, sent from the signed-in ticket page (the send...Request
-// steps), or Chrome loading an address in the tab. The only clicks are yours:
-// the toolbar icon, the two prompts, Stop, and "Join waiting Room".
+// On the ticketing site the extension clicks nothing. Every step there is
+// either one of the site's own requests, sent from the signed-in ticket page
+// (the send...Request steps), or Chrome loading an address in the tab. In the
+// waiting room it clicks two buttons, "Join waiting Room" and "Yes, I'm here"
+// (2026-12-16, your decision). Every other click is yours: the toolbar icon,
+// the two prompts, Stop, and a captcha.
 //
 // The mechanics live elsewhere:
 //   page_steps.js  the steps run inside the ticket page: requests and banner
@@ -444,30 +446,30 @@ function timeLeft(since, ms) {
   return Math.max(0, ms - (performance.now() - since));
 }
 
-// The tab is on the waiting room's bot check, the page with the "Join waiting
-// Room" button. At this point the extension is waiting for you, a person, to
-// click that button; it never clicks it. The page is the site's check that a
-// person is present (Queue-it's challenge type "botdeflector"), and a click
-// from the extension would defeat that check, which R7 of
-// docs/TICKET_EXTENSION.md rules out. So the click stays with you: the
-// extension reads the tab's address, plays the ended ring once, raises a
-// desktop notice that stays until the tab leaves the waiting room, shows
-// CLICK on its toolbar icon, and shows a display-only monitor at the top of
-// each page of the waiting room (2026-12-16, your decision). The monitor
-// takes no clicks and changes nothing in the page; nothing else is run there,
-// and the bot check itself is never clicked or scripted.
+// The tab is in the site's waiting room, on the bot check (the page with the
+// "Join waiting Room" button) or in the queue. Since 2026-12-16 (your
+// decision, which changed R7 of docs/TICKET_EXTENSION.md) the extension
+// answers Queue-it's two checks that a person is present: on each page of the
+// waiting room the tab loads, the clicker clicks "Join waiting Room" and
+// "Yes, I'm here" whenever the page shows them, and the worker logs each
+// click. A captcha, or a button the clicker does not know, is still yours.
+// The extension also plays the ended ring once, raises a desktop notice that
+// stays until the tab leaves the waiting room, shows CLICK on its toolbar
+// icon, and shows the display-only monitor at the top of each page of the
+// waiting room.
 //
 // Queue-it shows the button on more than one address, so every page of the
 // waiting room, the queue included, is treated as one place here: the wait
 // lasts until the tab leaves hd-queue.eticketing.co.uk.
 async function waitForPersonInWaitingRoom(session, page, { ring }) {
-  console.warn(`Arsenal extension: tab ${session.tabId} is in the waiting room; waiting for your click.`);
+  console.warn(`Arsenal extension: tab ${session.tabId} is in the waiting room; the clicker answers its checks.`);
   const noticeId = `arsenal-waiting-room:${session.tabId}`;
   showOnToolbarIcon(session.tabId, TOOLBAR.waitingRoom);
   notify(
-    'Arsenal: click "Join waiting Room"',
-    "The tab is in the ticketing site's waiting room. When it shows \"Join waiting Room\", click it " +
-      "yourself; the extension never does. The search resumes by itself when the site lets you back in. " +
+    "Arsenal: in the waiting room",
+    "The tab is in the ticketing site's waiting room. The extension clicks \"Join waiting Room\" and " +
+      "\"Yes, I'm here\" when they show; a captcha, or a button still on screen, is yours to click. " +
+      "The search resumes by itself when the site lets you back in. " +
       "To end the session instead, click the extension's icon.",
     noticeId,
   );
@@ -475,49 +477,14 @@ async function waitForPersonInWaitingRoom(session, page, { ring }) {
     playRing("ended");                                 // one sound, once
   }
   try {
-    // Your click, then the queue, move the tab on; the monitor is shown on
-    // each page of the waiting room the tab loads meanwhile.
-
-    await clickJoinWaitingRoom(session, page);
-    await waitUntilTabLeavesWaitingRoom(session, page, (roomPage) => showWaitingRoomMonitor(session, roomPage));
+    // The clicks, then the queue, move the tab on; the clicker and the
+    // monitor start on each page of the waiting room the tab loads meanwhile.
+    await waitUntilTabLeavesWaitingRoom(session, page, async (roomPage) => {
+      await startWaitingRoomClicker(session, roomPage);
+      await showWaitingRoomMonitor(session, roomPage);
+    });
   } finally {
     chrome.notifications.clear(noticeId);
-  }
-}
-
-// Clicks "Join waiting Room" in the waiting-room page `page`, the document the
-// tab loaded, and logs one line in the worker whatever happens: clicked, no
-// button, or the failure. Aimed at that document alone and given the same
-// time limit as the monitor, so a page the tab has left or one Chrome keeps
-// frozen cannot hold the return; a failure is logged and the wait goes on.
-async function clickJoinWaitingRoom(session, page) {
-  const where = pageAddress(page.url);
-  console.log(`Arsenal extension: tab ${session.tabId} waiting-room click: trying on ${where}.`);
-  try {
-    if (!page?.documentId || hostOf(page.url) !== WAITING_ROOM_HOST) {
-      throw new Error("the page is not in the waiting room; nothing was run there");
-    }
-    const [injection] = await withTimeLimit(
-      chrome.scripting.executeScript({
-        target: { tabId: session.tabId, documentIds: [page.documentId] },
-        func: () => {
-          console.log("I am clicking");
-          const button = document.querySelector(".botdetect-button");
-          button?.click();
-          return { clicked: Boolean(button), url: location.href };
-        },
-      }),
-    );
-    const result = injection?.result;
-    console.log(
-      `Arsenal extension: tab ${session.tabId} waiting-room click: ` +
-        (result?.clicked ? "button found and clicked" : "no .botdetect-button found, nothing clicked") +
-        ` on ${result?.url ?? where}.`,
-    );
-  } catch (error) {
-    console.warn(
-      `Arsenal extension: tab ${session.tabId} waiting-room click failed on ${where}: ${error?.message ?? error}`,
-    );
   }
 }
 

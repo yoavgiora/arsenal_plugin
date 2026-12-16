@@ -5,7 +5,7 @@
 // APPS_SCRIPT_URL, SHARED_SECRET, and DEFAULT_EMAIL come from config.js, which
 // git ignores. A missing config.js stops the service worker from loading, by
 // design.
-importScripts("config.js", "waiting_room_monitor.js", "tab.js", "flow.js");
+importScripts("config.js", "waiting_room_monitor.js", "waiting_room_clicker.js", "tab.js", "flow.js");
 
 // How many times the email request is sent when it fails in transit.
 const EMAIL_ATTEMPTS = 3;
@@ -45,8 +45,15 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
-// The banner's Stop button, and the start window's OK.
+// The banner's Stop button, the start window's OK, and the waiting-room
+// clicker's report of a click.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.action === "waitingRoomClick" && sender.tab?.id && hostOf(sender.url) === WAITING_ROOM_HOST) {
+    console.log(
+      `Arsenal extension: tab ${sender.tab.id} waiting-room click: clicked "${message.button}" on ${pageAddress(sender.url)}.`,
+    );
+    return false;
+  }
   if (message.action === "stop" && sender.tab?.id) {
     stopPressed(sender.tab.id, sender.documentId);
     sendResponse({ ok: true });

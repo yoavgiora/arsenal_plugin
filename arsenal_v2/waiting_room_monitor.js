@@ -1,6 +1,7 @@
-// The waiting-room monitor: the only script the extension runs in the site's
-// waiting room (hd-queue.eticketing.co.uk), through the gate showOnWaitingRoom
-// in tab.js (2026-12-16, your decision). It is display only. It adds one box at
+// The waiting-room monitor: one of the two scripts the extension runs in the
+// site's waiting room (hd-queue.eticketing.co.uk), through the gate
+// injectIntoWaitingRoom in tab.js (2026-12-16, your decision); the other is
+// the clicker, waiting_room_clicker.js. It is display only. It adds one box at
 // the top of the page and changes nothing else: it never clicks, focuses,
 // submits, fills, removes, or changes an element of the page, adds no event
 // listener to the page, and sends no request. The box takes no clicks
@@ -22,12 +23,12 @@ function waitingRoomMonitor(totals) {
       .filter((element) => !state.box?.contains(element))
       .some((element) => /join waiting room/i.test(element.textContent || element.value || "") && visible(element));
     if (joinButton) {
-      return "Waiting for you to click Join waiting Room";
+      return "Join waiting Room is showing: the extension clicks it; if it stays, click it yourself";
     }
     if (/took too long|get a new place/i.test(document.body?.innerText ?? "")) {
       return "The captcha timed out: click Get a new place in the queue";
     }
-    return "You clicked: in the queue. The search resumes by itself when the site lets you in.";
+    return "In the queue. The search resumes by itself when the site lets you in.";
   };
   const showState = () => {
     const text = stateText();
