@@ -21,10 +21,10 @@
   "action": {
     "default_title": "Arsenal Ticket Basket v2",
     "default_icon": {
-      "72": "football.png"
+      "72": "football_v2.png"
     }
   },
   "icons": {
-    "72": "football.png"
+    "72": "football_v2.png"
   }
 }

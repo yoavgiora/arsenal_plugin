@@ -216,7 +216,7 @@ function reapplyToolbarIcon(tabId) {
 function notify(title, message, id) {
   const options = {
     type: "basic",
-    iconUrl: "football.png",
+    iconUrl: "football_v2.png",
     title,
     message,
     requireInteraction: true,
