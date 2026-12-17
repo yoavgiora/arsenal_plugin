@@ -1,5 +1,5 @@
-// The service worker's plumbing: the toolbar icon, the prompts, the rings, the
-// desktop notices, the email request, keep-awake, and storage. The story of a
+// The service worker's plumbing: the toolbar icon, the prompts, the rings,
+// the email request, keep-awake, and storage. The story of a
 // session is in flow.js; following the tab is in tab.js.
 //
 // APPS_SCRIPT_URL, SHARED_SECRET, and DEFAULT_EMAIL come from config.js, which
@@ -28,8 +28,7 @@ const START_WINDOW_PAGE = "start.html";
 
 // ------------------------------------------------------------ events
 
-// A failure anywhere in a start from the toolbar is shown on the page, and
-// as a desktop notice.
+// A failure anywhere in a start from the toolbar is shown on the page.
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id) {
     return;
@@ -40,7 +39,6 @@ chrome.action.onClicked.addListener(async (tab) => {
   } catch (error) {
     const reason = `The run could not be started: ${error?.message ?? error}`;
     console.error("Arsenal extension: the run stopped.", reason);
-    notify("Arsenal session did not start", reason);
     await showStopOnPage(tab.id, reason);
   }
 });
@@ -126,8 +124,8 @@ function keepAwakeWhileSessionsRun() {
 
 // When the worker starts and session storage holds a session, Chrome stopped
 // the worker while the session ran, a crash for example. The session cannot carry on in a new worker, so the stop is
-// loud: the ended ring, a desktop notice, and the red banner when the tab is
-// on the ticketing site (G3).
+// loud: the ended ring, and the red banner when the tab is on the ticketing
+// site (G3).
 const lostSessionsReported = reportLostSessions().catch((error) =>
   console.error("Arsenal extension: lost sessions could not be checked", error),
 );
@@ -143,7 +141,6 @@ async function reportLostSessions() {
       "carry on across that. Open the game's ticket page and start again.";
     console.error(`Arsenal extension: the session in tab ${lost.tabId} was lost.`, reason);
     const ring = await playRing("ended");
-    notify("Arsenal session lost", reason);
     await showStopOnPage(lost.tabId, reason, lost.totals, ring.ok ? "" : `The ended ring could not be played: ${ring.error}`);
     showOnToolbarIcon(lost.tabId, TOOLBAR.none);
     await chrome.storage.session.remove(key);
@@ -270,21 +267,18 @@ function reapplyToolbarIcon(tabId) {
   ]).catch((error) => console.warn("Arsenal extension: the toolbar icon could not be updated", error?.message ?? error));
 }
 
-// ------------------------------------------------------- notices and rings
+// ------------------------------------------------------- notice and rings
 
-function notify(title, message, id) {
-  const options = {
+// The one desktop notice: tickets in the basket. Every other message is shown
+// on the info screen or not at all (2026-12-17, your decision).
+function notify(title, message) {
+  chrome.notifications.create({
     type: "basic",
     iconUrl: "football_v2.png",
     title,
     message,
     requireInteraction: true,
-  };
-  if (id) {
-    chrome.notifications.create(id, options);
-  } else {
-    chrome.notifications.create(options);
-  }
+  });
 }
 
 // Plays the "win" or "ended" ring in an offscreen document: a page

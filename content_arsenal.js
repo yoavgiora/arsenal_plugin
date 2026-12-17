@@ -554,7 +554,7 @@ function createBanner(run) {
   const box = document.createElement("div");
   box.id = "arsenal-extension-banner";
   box.style.cssText =
-    "position:fixed;top:12px;right:12px;z-index:2147483647;box-sizing:border-box;" +
+    "position:fixed;top:12px;left:12px;z-index:2147483647;box-sizing:border-box;" +
     "width:min(860px,calc(100vw - 24px));padding:24px 28px;" +
     "border-radius:12px;font:26px/1.35 system-ui,sans-serif;color:#fff;background:#1f2937;" +
     "box-shadow:0 6px 24px rgba(0,0,0,.4)";

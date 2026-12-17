@@ -12,7 +12,7 @@
 // The mechanics live elsewhere:
 //   page_steps.js  the steps run inside the ticket page: requests and banner
 //   tab.js         where the tab is, waiting on its pages, running page steps
-//   background.js  prompts, rings, desktop notices, email, keep-awake, storage
+//   background.js  prompts, rings, the win notice, email, keep-awake, storage
 // The words used here (session, run, check, pause, refusal, return, ...) are
 // defined in docs/TICKET_EXTENSION.md.
 
@@ -41,7 +41,7 @@ async function toolbarClicked(tabId) {
     return;
   }
   if (session) {
-    notify("Arsenal extension", "A run is already active in this tab.");
+    console.log(`Arsenal extension: tab ${tabId} already runs a session; the click is ignored.`);
     return;
   }
   const page = await tabFrame(tabId);
@@ -54,7 +54,7 @@ async function toolbarClicked(tabId) {
     return;
   }
   if (!page || hostOf(page.url) !== TICKET_HOST) {
-    notify("Arsenal extension", "The extension runs only on the ticketing site. Open the game's ticket page and click the icon there.");
+    console.log(`Arsenal extension: tab ${tabId} is not on the ticketing site; the click is ignored.`);
     return;
   }
 
@@ -356,7 +356,7 @@ async function waitAfterTimeout(session, { waitFrom }) {
 // (2026-12-16, your decision, after the sign-in page ended a session in vain).
 //
 // The safety net: when the tab stays STUCK_MS outside the waiting room
-// without loading a new page, the ended ring plays once and a notice names
+// without loading a new page, the ended ring plays once and the worker logs
 // the page, so that you take over; the return keeps waiting.
 //
 // It ends only when the game's ticket page has loaded: it returns that page
@@ -368,76 +368,62 @@ async function comeBackToTicketPage(session, outcome) {
   let ticketPageOpenings = 0;
   let rangForClick = Boolean(outcome.startedInWaitingRoom); // you are at the screen when you start there
   const stuck = { since: performance.now(), failed: null, told: false };
-  try {
-    for (;;) {
-      const next = await nextLoadedPage(session, stuck.told ? undefined : timeLeft(stuck.since, STUCK_MS));
-      if (!next) {                                     // nothing new loaded for STUCK_MS
-        tellTabIsStuck(session, stuck);
-        continue;
-      }
-      if (next.failed) {
-        console.warn(
-          `Arsenal extension: tab ${session.tabId} could not load ${pageAddress(next.failed.url)} ` +
-            `(${next.failed.error}); waiting for the next page.`,
-        );
-        stuck.failed = next.failed;
-        continue;
-      }
-      const page = next;
-      forgetStuck(session, stuck);                     // a new page: the safety net counts again from here
-      const place = placeOf(page.url, session.eventId);
-
-      if (place === PLACE.botCheck || place === PLACE.queue) {
-        await waitForPersonInWaitingRoom(session, page, { ring: !rangForClick });
-        rangForClick = true;                           // one sound for one return
-        forgetStuck(session, stuck);                   // the time in the waiting room does not count
-        continue;
-      }
-      showOnToolbarIcon(session.tabId, TOOLBAR.none);  // out of the waiting room
-      if (place === PLACE.ticketPage) {
-        return { documentId: page.documentId, howBack: howTabCameBack(session, outcome) };
-      }
-      if (place === PLACE.homePage && ticketPageOpenings < RETURNS_ALLOWED) {
-        ticketPageOpenings += 1;
-        await navigateToTicketPage(session, ticketPageOpenings);
-        continue;
-      }
-      console.log(
-        `Arsenal extension: tab ${session.tabId} is on ${place} (${pageAddress(page.url)}); ` +
-          "waiting for the game's ticket page.",
-      );
+  for (;;) {
+    const next = await nextLoadedPage(session, stuck.told ? undefined : timeLeft(stuck.since, STUCK_MS));
+    if (!next) {                                     // nothing new loaded for STUCK_MS
+      tellTabIsStuck(session, stuck);
+      continue;
     }
-  } finally {
-    chrome.notifications.clear(stuckNoticeId(session));
+    if (next.failed) {
+      console.warn(
+        `Arsenal extension: tab ${session.tabId} could not load ${pageAddress(next.failed.url)} ` +
+          `(${next.failed.error}); waiting for the next page.`,
+      );
+      stuck.failed = next.failed;
+      continue;
+    }
+    const page = next;
+    forgetStuck(stuck);                              // a new page: the safety net counts again from here
+    const place = placeOf(page.url, session.eventId);
+
+    if (place === PLACE.botCheck || place === PLACE.queue) {
+      await waitForPersonInWaitingRoom(session, page, { ring: !rangForClick });
+      rangForClick = true;                           // one sound for one return
+      forgetStuck(stuck);                            // the time in the waiting room does not count
+      continue;
+    }
+    showOnToolbarIcon(session.tabId, TOOLBAR.none);  // out of the waiting room
+    if (place === PLACE.ticketPage) {
+      return { documentId: page.documentId, howBack: howTabCameBack(session, outcome) };
+    }
+    if (place === PLACE.homePage && ticketPageOpenings < RETURNS_ALLOWED) {
+      ticketPageOpenings += 1;
+      await navigateToTicketPage(session, ticketPageOpenings);
+      continue;
+    }
+    console.log(
+      `Arsenal extension: tab ${session.tabId} is on ${place} (${pageAddress(page.url)}); ` +
+        "waiting for the game's ticket page.",
+    );
   }
 }
 
-// The safety net's notice and ring, once for each page the tab is stuck on.
+// The safety net's ring and log line, once for each page the tab is stuck on.
 function tellTabIsStuck(session, stuck) {
   stuck.told = true;
   const where = stuck.failed
     ? `${pageAddress(stuck.failed.url)}, which could not load (${stuck.failed.error})`
     : pageAddress(session.tab.page.url);
-  console.warn(`Arsenal extension: tab ${session.tabId} is stuck on ${where}.`);
-  notify(
-    "Arsenal: the tab is stuck",
-    `The tab has stayed on ${where} for ${STUCK_MS / 60000} minutes without reaching the game's ticket page. ` +
-      "Take over by hand: open the game's ticket page in this tab, and the search starts by itself when it loads. " +
-      "To end the session instead, click the extension's icon.",
-    stuckNoticeId(session),
+  console.warn(
+    `Arsenal extension: tab ${session.tabId} has stayed on ${where} for ${STUCK_MS / 60000} minutes ` +
+      "without reaching the game's ticket page. Open the game's ticket page in this tab, and the search " +
+      "starts by itself when it loads; to end the session instead, click the extension's icon.",
   );
   playRing("ended");
 }
 
-function forgetStuck(session, stuck) {
-  if (stuck.told) {
-    chrome.notifications.clear(stuckNoticeId(session));
-  }
+function forgetStuck(stuck) {
   Object.assign(stuck, { since: performance.now(), failed: null, told: false });
-}
-
-function stuckNoticeId(session) {
-  return `arsenal-stuck:${session.tabId}`;
 }
 
 // What remains of a timed wait of `ms` that began at `since`, on the service
@@ -453,8 +439,7 @@ function timeLeft(since, ms) {
 // waiting room the tab loads, the clicker clicks "Join waiting Room" and
 // "Yes, I'm here" whenever the page shows them, and the worker logs each
 // click. A captcha, or a button the clicker does not know, is still yours.
-// The extension also plays the ended ring once, raises a desktop notice that
-// stays until the tab leaves the waiting room, shows CLICK on its toolbar
+// The extension also plays the ended ring once, shows CLICK on its toolbar
 // icon, and shows the display-only monitor at the top of each page of the
 // waiting room.
 //
@@ -463,29 +448,16 @@ function timeLeft(since, ms) {
 // lasts until the tab leaves hd-queue.eticketing.co.uk.
 async function waitForPersonInWaitingRoom(session, page, { ring }) {
   console.warn(`Arsenal extension: tab ${session.tabId} is in the waiting room; the clicker answers its checks.`);
-  const noticeId = `arsenal-waiting-room:${session.tabId}`;
   showOnToolbarIcon(session.tabId, TOOLBAR.waitingRoom);
-  notify(
-    "Arsenal: in the waiting room",
-    "The tab is in the ticketing site's waiting room. The extension clicks \"Join waiting Room\" and " +
-      "\"Yes, I'm here\" when they show; a captcha, or a button still on screen, is yours to click. " +
-      "The search resumes by itself when the site lets you back in. " +
-      "To end the session instead, click the extension's icon.",
-    noticeId,
-  );
   if (ring) {
     playRing("ended");                                 // one sound, once
   }
-  try {
-    // The clicks, then the queue, move the tab on; the clicker and the
-    // monitor start on each page of the waiting room the tab loads meanwhile.
-    await waitUntilTabLeavesWaitingRoom(session, page, async (roomPage) => {
-      await startWaitingRoomClicker(session, roomPage);
-      await showWaitingRoomMonitor(session, roomPage);
-    });
-  } finally {
-    chrome.notifications.clear(noticeId);
-  }
+  // The clicks, then the queue, move the tab on; the clicker and the
+  // monitor start on each page of the waiting room the tab loads meanwhile.
+  await waitUntilTabLeavesWaitingRoom(session, page, async (roomPage) => {
+    await startWaitingRoomClicker(session, roomPage);
+    await showWaitingRoomMonitor(session, roomPage);
+  });
 }
 
 // Navigates the tab to the game's ticket page: the same address the home
@@ -580,19 +552,12 @@ async function openBasketPage(session) {
 
 // Every other end of a session. Stop and the toolbar icon end it quietly,
 // closing the tab ends it silently, and anything else is a loud stop: red
-// banner with the reason, the ended ring, and a desktop notice (G3, R4).
+// banner with the reason and the ended ring (G3, R4).
 async function endWithoutTickets(session, error) {
   if (error instanceof SessionStopped) {
     console.log(`Arsenal extension: the session in tab ${session.tabId} ended: ${error.how}`);
     if (error.how === ENDED_BY.stopButton) {
       await showStopOnPage(session.tabId, "You stopped the run.", session.totals);
-    }
-    if (error.how === ENDED_BY.toolbarIcon) {
-      notify(
-        "Arsenal session stopped",
-        "You clicked the extension's icon while the session waited for the ticket page, so no new run starts. " +
-          "Open the ticket page and click the icon there to start a new session.",
-      );
     }
     return;
   }
@@ -600,17 +565,12 @@ async function endWithoutTickets(session, error) {
   const reason = error instanceof LoudStop ? error.message : `The extension failed: ${error?.stack ?? error}`;
   console.error("Arsenal extension: the run stopped.", reason);
   // A first run that stopped before its first check shows the reason in the
-  // banner only. When the extension could not start the run at all, a desktop
-  // notice says so too.
+  // banner only, without the ring.
   if (!session.stopsRing) {
-    if (!(error instanceof LoudStop) || error instanceof PageUnreachable) {
-      notify("Arsenal session did not start", `The run could not be started: ${reason}`);
-    }
     await showStopOnPage(session.tabId, reason, session.totals);
     return;
   }
   const ring = await playRing("ended");
-  notify("Arsenal session ended", reason);
   await showStopOnPage(session.tabId, reason, session.totals, ring.ok ? "" : `The ended ring could not be played: ${ring.error}`);
 }
 
@@ -628,7 +588,7 @@ function newSession(tabId, page, ticketCount, email, eventId = eventIdOf(page.ur
     // The active run: its page, its refused checks, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.
     run: null,
-    // Whether a stop rings and raises a notice: false until the first run has
+    // Whether a stop rings: false until the first run has
     // read the basket count before its first check, or a return has begun.
     stopsRing: false,
     // One of ENDED_BY once you asked the session to end.

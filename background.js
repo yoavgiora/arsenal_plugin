@@ -149,7 +149,7 @@ async function showStopOnPage(tabId, reason) {
         const box = document.createElement("div");
         box.id = "arsenal-extension-banner";
         box.style.cssText =
-          "position:fixed;top:12px;right:12px;z-index:2147483647;box-sizing:border-box;" +
+          "position:fixed;top:12px;left:12px;z-index:2147483647;box-sizing:border-box;" +
           "width:min(860px,calc(100vw - 24px));padding:24px 28px;white-space:pre-wrap;" +
           "border-radius:12px;font:26px/1.35 system-ui,sans-serif;color:#fff;background:#b91c1c;" +
           "box-shadow:0 6px 24px rgba(0,0,0,.4)";

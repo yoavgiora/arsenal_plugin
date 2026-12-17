@@ -33,7 +33,7 @@ const sessions = new Map();
 
 // ------------------------------------------------- how a session ends early
 
-// The session ends without tickets, loudly: red banner, ended ring, notice.
+// The session ends without tickets, loudly: red banner and ended ring.
 class LoudStop extends Error {}
 
 // A loud stop because the extension could not reach the ticket page at all.
@@ -507,12 +507,11 @@ async function startWaitingRoomClicker(session, page) {
 
 // Shows a stop reason in the tab as the red banner, in whatever page of the
 // ticketing site the tab shows, so that every reason is read on the page.
-// Any other page, the waiting room above all, keeps only the console line and
-// the desktop notice.
+// Any other page, the waiting room above all, keeps only the console line.
 async function showStopOnPage(tabId, reason, totals, note) {
   const frame = await tabFrame(tabId);
   if (!frame || hostOf(frame.url) !== TICKET_HOST) {
-    console.warn("Arsenal extension: the tab is not on the ticketing site; the reason is in the desktop notice.");
+    console.warn(`Arsenal extension: the tab is not on the ticketing site; the reason is not shown: ${reason}`);
     return;
   }
   try {
