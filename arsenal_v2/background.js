@@ -1,6 +1,6 @@
 // The service worker's plumbing: the toolbar icon, the prompts, the rings,
-// the email request, keep-awake, and storage. The story of a
-// session is in flow.js; following the tab is in tab.js.
+// the desktop notice of a win, the email request, keep-awake, and storage.
+// The story of a session is in flow.js; following the tab is in tab.js.
 //
 // APPS_SCRIPT_URL, SHARED_SECRET, and DEFAULT_EMAIL come from config.js, which
 // git ignores. A missing config.js stops the service worker from loading, by

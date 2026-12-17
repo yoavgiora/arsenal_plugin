@@ -1,7 +1,7 @@
 # Arsenal ticket extension
 
 This document describes the Chrome extension in this repository as it
-stands on 2026-12-16. The extension runs on a ticket page you already
+stands on 2026-12-17. The extension runs on a ticket page you already
 have open. It asks the ticketing site again and again whether tickets
 are listed, takes them the moment they are, puts them in the basket,
 and tells you so that you can check out. When the site sends the tab
@@ -84,8 +84,8 @@ searches on.
   does, from your click on the toolbar icon to the end: it shows the
   prompts, calls the page steps one after the other,
   waits the pause, follows the pages the tab loads, starts new runs,
-  plays the rings, raises the desktop notices, and sends the email
-  request.
+  plays the rings, raises the desktop notice of a win, and sends the
+  email request.
 - **Page steps**: the small functions the service worker loads into the
   ticket page and calls one at a time. Each does one thing in the page
   and returns its answer: it sends one of the ticketing site's own
@@ -138,20 +138,27 @@ searches on.
 - **Re-entry**: a resume after the tab passed through the waiting
   room. A re-entry starts the refusal count afresh: the new run gets
   the refusal rest and the reload and restart again.
-- **Banner**: the large box the page steps show at the top of the
+- **Banner**: the large box the page steps show at the top left of the
   ticket page, with the run's state, the monitor, and a Stop button.
 - **Monitor**: the line in the banner that shows how long the session
   has been active, how many checks the site accepted, refused, or
   answered with a closed exchange, how many timed out, and how many
   re-entries the session made.
 - **Desktop notice**: a notification from Chrome that stays on screen
-  until you dismiss it.
+  until you dismiss it. The extension raises one only when tickets are
+  in the basket. Until 2026-12-17 it also raised one at every loud
+  stop, in the waiting room, for a stuck tab, and for a click on the
+  toolbar icon that started nothing; you decided that day to keep only
+  the one for tickets in the basket. Since then the banner, the
+  waiting room monitor, the badge, and the rings tell you, and where
+  none of them applies the service worker only writes a line in its
+  log.
 - **Badge**: the short text on the extension's toolbar icon for the
   session's tab: **ON** while a run searches, **CLICK** while the tab
   is in the waiting room, none otherwise. Pointing at the icon shows a
   line that says the same.
-- **Waiting room monitor**: a box the extension shows at the top of
-  each page of the waiting room while a session waits there. It is
+- **Waiting room monitor**: a box the extension shows at the top left
+  of each page of the waiting room while a session waits there. It is
   display only: it says whether the page shows **Join waiting
   Room**, whether you are in the queue, or whether the captcha timed
   out, and shows the monitor's numbers. It takes no clicks and
@@ -167,8 +174,10 @@ searches on.
   once, that the tab is in the waiting room. Until 2026-12-16 a
   third ring, the rejoin ring, a fast high trill, asked for that click.
 - **Loud stop**: what happens when a session ends without tickets:
-  the banner turns red and gives the reason, the ended ring plays, and
-  a desktop notice carries the same reason. No email is sent.
+  the banner turns red and gives the reason, and the ended ring plays.
+  When the tab is not on the ticketing site, the reason goes only to
+  the service worker's log. No email is sent. Until 2026-12-17 a
+  desktop notice carried the same reason.
 - **Email web app**: a Google Apps Script deployment that sends an
   email, from the Google account that deployed it, when it receives a
   request carrying the shared secret. Its code is in
@@ -427,8 +436,8 @@ between does not reset the count of the run.
    again. It reloads once in each entry.
 3. **In that new run,** the first refused check again waits the
    refusal rest. The second, the fourth refused check of the entry,
-   ends the session with a loud stop: the ended ring, a desktop notice,
-   and the reason on a red banner. The extension then waits for you to
+   ends the session with a loud stop: the ended ring and the reason on
+   a red banner. The extension then waits for you to
    start a new session.
 4. **When the reload, or the site itself, sends the tab to the waiting
    room,** the return takes over. The resume after it is a re-entry,
@@ -443,7 +452,7 @@ basket, or basket count request is never cut off.
    search up, the banner says so with the count, and the run waits 60
    seconds, counted from the give-up, and searches again.
 2. **The second timeout of the session** ends it with a loud stop:
-   the ended ring, a desktop notice, and the reason on a red banner.
+   the ended ring and the reason on a red banner.
 
 The count is kept for the whole session: it carries over a reload and
 restart and a re-entry. The monitor and the email show it.
@@ -486,9 +495,7 @@ worker reads its address and acts:
 
 - **The game's ticket page:** resume.
 - **Any page of the waiting room, the bot check or the queue:** play
-  the ended ring once, raise a desktop notice that the extension
-  clicks **Join waiting Room** and **Yes, I'm here** and that a
-  captcha is yours, show **CLICK** on the toolbar icon, start the
+  the ended ring once, show **CLICK** on the toolbar icon, start the
   waiting room clicker and the monitor on each page of the waiting
   room the tab loads, and wait until the tab leaves the waiting room.
 - **The home page:** open the game's ticket page, up to 3 times in a
@@ -501,7 +508,7 @@ worker reads its address and acts:
   asks for your password, you sign in and that moves it on.
 - **The safety net:** when the tab stays outside the waiting room for
   2 minutes without loading a new page, the ended ring plays once and
-  a desktop notice names the page, so that you take over. Open the
+  the service worker's log names the page, so that you take over. Open the
   game's ticket page in the tab and the search starts by itself; click
   the toolbar icon to end the session instead. The return keeps
   waiting either way.
@@ -607,13 +614,14 @@ The design rests on these decisions:
   block the visit. Removing the monitor call in
   `waitForPersonInWaitingRoom` switches it off; removing the site
   permission from `manifest.json` switches off the clicker as well.
-  The badge and the notice stay.
+  The badge and the ring stay.
 - **One sound and a badge in the waiting room** (2026-12-16, your
   decision). When the tab reaches the waiting room, the ended ring
-  plays once, and a desktop notice says that the extension clicks
-  **Join waiting Room** and **Yes, I'm here** and that a captcha is
-  yours; it stays until the tab leaves the waiting room. The toolbar
-  icon shows **CLICK** for the whole time the tab is on any page of
+  plays once. Until 2026-12-17 a desktop notice also said that the
+  extension clicks **Join waiting Room** and **Yes, I'm here** and that
+  a captcha is yours, until the tab left the waiting room; you removed
+  it that day, and the waiting room monitor shows what the session
+  waits for. The toolbar icon shows **CLICK** for the whole time the tab is on any page of
   `hd-queue.eticketing.co.uk`, and **ON** while a run searches. In the
   live test the button showed on a second waiting room page, which the
   extension took for the queue, so every page of the waiting room now
@@ -635,17 +643,20 @@ The design rests on these decisions:
   page, which the site moved on to the ticket page by itself a few
   seconds later. A real dead end, such as a captcha, an error page,
   or another game's page, is caught by the safety net: 2 minutes
-  without a new page rings once and names the page.
+  without a new page rings once and names the page in the service
+  worker's log.
 - **Stop, the toolbar icon, or closing the tab end a session for
   good** (2026-12-15). The Stop button tells the service worker, which
   ends the session at its next step or wait; a check that has locked
   seats runs on to the basket first, so that no lock is left held.
   While the session waits outside a run, in the waiting room for
   example, the banner is not shown, and a click on the toolbar icon
-  ends the session. Closing the tab ends it silently. Tickets in the
-  basket end it as before. Off the ticketing site and its waiting room
-  a click on the icon injects nothing and raises a notice that asks you to open the ticket
-  page.
+  ends the session quietly, with a line in the service worker's log.
+  Closing the tab ends it silently. Tickets in the basket end it as
+  before. Off the ticketing site and its waiting room a click on the
+  icon injects nothing and only writes a line in the log. Until
+  2026-12-17 a desktop notice confirmed the end by the icon, and
+  another asked you to open the ticket page.
 - **The service worker follows the tab through Chrome's `webNavigation`
   permission** (2026-12-15). The return needs the address of every
   page the tab loads, the waiting room's included. Chrome's tab events
@@ -668,8 +679,8 @@ The design rests on these decisions:
   and the membership number, and closes with the session's time
   active, attempts, failures, closed exchange answers, timeouts, and re-entries.
   A session
-  that ends without tickets sends nothing: the ended ring, the red
-  banner, and the desktop notice tell you.
+  that ends without tickets sends nothing: the ended ring and the red
+  banner tell you.
 - **The banner carries a monitor** (2026-12-13, your request). It
   shows the time the session has been active and the number of
   accepted, refused, and closed checks, and the number of re-entries
@@ -677,6 +688,12 @@ The design rests on these decisions:
   a resume, and it keeps its last values when the session ends. The
   banner is large enough to read from across a room: up to 860 pixels
   wide, with 26-pixel text and a 34-pixel monitor.
+- **The banner and the waiting room monitor sit at the top left**
+  (2026-12-17, your decision), 12 pixels from the top and left edges
+  of the page. At the top right, where they were until then, they
+  could cover the extension's toolbar icon, which you click to end a
+  session. The first version of the extension, in the repository's
+  root folder, moved its banner the same day.
 - **A failure in transit is tried again, then ends the run.** A
   request that fails on the network or with a server error is sent
   again up to three times with a growing wait. After that the run ends
@@ -704,8 +721,12 @@ The design rests on these decisions:
   request. A stop names the request the site refused or answered
   wrongly and quotes the start of the answer. The service worker shows
   every stop the same way, during a run or during a return: the red
-  banner in the tab when the tab is on the ticketing site, and a desktop
-  notice. A ring that could not be played is noted under the reason.
+  banner in the tab when the tab is on the ticketing site, and the
+  ended ring; on any other page the reason goes only to the service
+  worker's log. A ring that could not be played is noted under the
+  reason. A first run that stops before its first check shows the
+  reason on the red banner alone, without the ring. Until 2026-12-17 a desktop notice carried
+  every stop reason as well (your decision to remove it that day).
 - **A session starts only on a click.** The extension declares no
   script that loads with the page. It holds a standing permission for
   the ticketing site so that the service worker can call the page steps
@@ -728,8 +749,8 @@ The design rests on these decisions:
   you to, such as `.../EDP/Event/Index/3984?position=1`) and empty when
   it has none; ticket count, 2 by default; and email address, the
   default from `config.js`. Cancel starts nothing. OK starts the
-  session in the return: the **CLICK** badge and the desktop notice
-  show, without a ring, since you are at the screen. The first run
+  session in the return: the **CLICK** badge and the waiting room
+  monitor show, without a ring, since you are at the screen. The first run
   starts on the game's ticket page, with the banner "Started from the
   waiting room."; it is not counted as a re-entry. In the waiting
   room's pages only the monitor and the waiting room clicker run; no prompt opens
@@ -742,8 +763,9 @@ The design rests on these decisions:
   the step names say which (`send…Request`, `navigateToTicketPage`,
   `reloadTicketPage`). Its only clicks are the waiting room
   clicker's, in the waiting room. A click on the toolbar icon during a run
-  raises a desktop notice that a run is already active; until
-  2026-12-16 it opened an alert in the page, which blocked the page.
+  only writes a line in the service worker's log; until 2026-12-16 it
+  opened an alert in the page, which blocked the page, and until
+  2026-12-17 it raised a desktop notice that a run was already active.
 - **Every script goes through one gate** (2026-12-16). Every script the
   extension runs in a page of the ticketing site (the page steps, the
   banner, the red banner of a stop, the prompts) goes through one
@@ -774,13 +796,14 @@ The design rests on these decisions:
   of the service worker for any other reason loses it. The service
   worker notes each running session in Chrome's session storage; when
   it starts and finds such a note, as after a crash, it plays the ended
-  ring, raises a desktop notice that the session was lost, and shows
-  the red banner when the tab is on the ticketing site (G3). Chrome
+  ring and shows the red banner, saying that the session was lost,
+  when the tab is on the ticketing site (G3); until 2026-12-17 a
+  desktop notice said so as well. Chrome
   empties session storage when Chrome or the extension restarts, so a
   restart of Chrome, a Chrome update, or a reload of the extension ends
-  a session without that notice; the banner left in the page then no
+  a session without that report; the banner left in the page then no
   longer changes. Local storage would catch those too, but would also
-  raise the notice for a tab that no longer exists after Chrome
+  report a lost session for a tab that no longer exists after Chrome
   restarts. Until 2026-12-16 the run lived in the page and the service
   worker kept the session in session storage, so a sleeping service
   worker lost nothing; the waits of a flow told in one file need the
@@ -791,9 +814,10 @@ A reader must know what the extension does not guarantee:
 - **The first listed area is taken as it comes.** The extension does
   not look at the price before it locks.
 - **A session lives in the service worker.** A restart of the service
-  worker during a session ends it; it does not carry on. The loud
-  notice comes after a crash of the service worker, not after a
-  restart of Chrome or a reload of the extension.
+  worker during a session ends it; it does not carry on. The ended
+  ring and the red banner of a lost session come after a crash of the
+  service worker, not after a restart of Chrome or a reload of the
+  extension.
 - **A session holds the tab.** Closing the tab ends the session
   silently. Reloading the ticket page yourself leads to a resume.
   Taking the tab to any other page during a run starts the return,
@@ -858,7 +882,7 @@ flowchart LR
   click CONFIRM callback "Reads the basket count, in the same call, and compares it with the count at the start of the run"
   click TELL callback "The session ends; green banner, win ring, desktop notice, email, and the basket page opens"
   click APP callback "A Google Apps Script deployment in your Google account that emails the address from the prompts"
-  click STOP callback "Red banner with the reason, the ended ring, and a desktop notice"
+  click STOP callback "Red banner with the reason and the ended ring"
 
   classDef edge fill:#e2e8f0,stroke:#475569,color:#111;
   classDef worker fill:#e9d5ff,stroke:#7c3aed,color:#111;
@@ -956,7 +980,7 @@ sign-out step, and the resume not at all.
 ### Next steps
 
 1. **Let an entry run out during a session again,** to test the
-   waiting room's ring, notice, and badge, the return through the sign-out step and the home page, and
+   waiting room's ring, monitor, and badge, the return through the sign-out step and the home page, and
    the resume as a re-entry.
 2. **Press Stop during a session,** to check the Stop button of the
    restructured page steps.
@@ -997,18 +1021,18 @@ Live sessions follow these rules:
 
 | File | Part | What it holds |
 |---|---|---|
-| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications`, `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor and, since 2026-12-16, the waiting room clicker. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
+| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications` (for the desktop notice of a win), `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor and, since 2026-12-16, the waiting room clicker. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
 | `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the refusal and closed exchange rules, the return, the bot check wait, and the endings. Read this file first |
 | `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page, the banner with its Stop button, and the time limit of a step |
 | `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page of the ticketing site goes through, the waiting room's own gate for the monitor and the clicker, the start of each, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
-| `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, opening the start window and checking its answer again, the desktop notices, the rings, the email request, the keep-awake, the note of a running session in storage, and the notice of a lost session |
+| `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, opening the start window and checking its answer again, the desktop notice of a win, the rings, the email request, the keep-awake, the note of a running session in storage, and the report of a lost session |
 | `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the two rings |
 | `waiting_room_monitor.js` | Waiting room | The display-only waiting room monitor, one of the two functions the extension runs in the waiting room |
 | `waiting_room_clicker.js` | Waiting room | The waiting room clicker, the other function the extension runs in the waiting room: it clicks **Join waiting Room** and **Yes, I'm here** and reports each click to the service worker |
 | `start.html`, `start.js` | Start window | The window that asks for the game, the ticket count, and the email address when you start in the waiting room, and checks them |
 | `config.js` | Service worker | The email web app's address, the shared secret, and the default address of the email prompt. Git ignores this file |
 | `config.example.js` | Service worker | The shape of `config.js`, without values |
-| `football.png` | Toolbar icon | The icon image |
+| `football_v2.png` | Toolbar icon | The icon image, also shown on the desktop notice |
 | `email_web_app/Code.gs` | Email web app | The code deployed in Google Apps Script |
 | `email_web_app/new_secret.mjs` | Email web app | Makes a new shared secret, writes it to `config.js`, and copies it for the script property |
 
@@ -1061,7 +1085,7 @@ names another file.
 | `RELOADS_ALLOWED` | 1 | Times a session reloads the page and restarts in each entry |
 | `TRANSIENT_RETRIES`, in `page_steps.js` | 3 | Times a request that failed in transit is sent again |
 | `RETURNS_ALLOWED` | 3 | Times in a return the service worker opens the ticket page from the home page; after that the home page is passed over |
-| `STUCK_MS` | 2 minutes | The safety net: a return that loads no new page outside the waiting room for this long rings once and raises a notice naming the page |
+| `STUCK_MS` | 2 minutes | The safety net: a return that loads no new page outside the waiting room for this long rings once and names the page in the service worker's log |
 | `KEEP_AWAKE_MS`, in `background.js` | 20 seconds | How often the keep-awake calls Chrome while a session runs |
 | `STEP_LIMIT_MS`, in `tab.js` | 2 minutes | The longest one page step may take before it answers as a failure; the service worker gives up 10 seconds later for a page that cannot answer |
 | `EMAIL_TIMEOUT_MS`, in `background.js` | 25 seconds | How long one email request waits for its answer before it counts as a failure in transit |
@@ -1153,7 +1177,7 @@ checks them in this order.
 
 | Page | Address | What the service worker does |
 |---|---|---|
-| Bot check | `hd-queue.eticketing.co.uk`, path starting `/softblock` | Plays the ended ring once, raises a desktop notice that the extension clicks **Join waiting Room** and **Yes, I'm here**, and shows **CLICK** on the toolbar icon until the tab leaves `hd-queue.eticketing.co.uk`. Starts the waiting room clicker and shows the waiting room monitor on each page of the waiting room, and runs nothing else there |
+| Bot check | `hd-queue.eticketing.co.uk`, path starting `/softblock` | Plays the ended ring once and shows **CLICK** on the toolbar icon until the tab leaves `hd-queue.eticketing.co.uk`. Starts the waiting room clicker and shows the waiting room monitor on each page of the waiting room, and runs nothing else there |
 | Queue | Any other page of `hd-queue.eticketing.co.uk` | Treated as the bot check, since the button can show here too (seen live on 2026-12-16); the ring plays only once in a return. The tab passing through either page makes the next resume a re-entry |
 | Ticket page | `www.eticketing.co.uk/arsenal/EDP/Event/Index/` and the session's event number, any query | Resumes |
 | Home page | `www.eticketing.co.uk/arsenal/`, any query | Opens the ticket page, up to 3 times in a return; after that it is passed over |
@@ -1170,9 +1194,10 @@ moved on to the ticket page by itself after a few seconds with no
 password asked). The service worker still names them in its log.
 
 When the tab loads no new page outside the waiting room for 2 minutes,
-the safety net plays the ended ring once and raises a desktop notice
-that names the page; a new page loading clears the notice and starts
-the 2 minutes again.
+the safety net plays the ended ring once and names the page in the
+service worker's log; a new page loading starts the 2 minutes again.
+Until 2026-12-17 a desktop notice named the page and stayed until a
+new page loaded.
 
 A move of the tab that another move replaced is not a failure. The
 address in a stop reason leaves out the query, which can hold the
