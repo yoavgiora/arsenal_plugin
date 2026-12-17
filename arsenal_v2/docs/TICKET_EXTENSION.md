@@ -108,21 +108,35 @@ searches on.
   the end of the search, over as many runs as it takes. The service
   worker keeps the session's ticket count, email address, game, and
   totals, so that a new run carries on where the last one stopped. The
-  monitor and the email count over the session.
-- **Reload and restart**: what a run does at its second refused check:
-  the service worker reloads the ticket page and, when the page has
-  loaded again, starts a new run with the ticket count and email
-  address from the prompts. A session does this once in each entry.
+  monitor and the email show the session's time active and re-entries,
+  and every other count since the last entry.
 - **Closed exchange**: the site's answer to a ticket exchange search
   when the club has switched the exchange off for the game. It is a
   normal answer, not a refusal. Whether it counts against the
   allowance is not known. The answer seen on 2026-12-14 was
   `{"success":false,"errors":["Resale mode TicketExchange is disabled for resale for this event 3984."]}`.
-- **Refusal rest**: the 60-second wait the search loop takes after the
-  first refused check of each run.
-- **Timeout**: a search the site did not answer, in full, within 15
-  seconds. The page steps give it up and do not send it again. It is
-  neither a refusal nor a failure in transit.
+- **Timeout**: a step of a run that brought no answer within 60
+  seconds: a search the site did not answer in full, or any call into
+  the ticket page, the check with its lock and basket requests
+  included. The extension gives it up and does not send it again. It
+  is neither a refusal nor a failure in transit. Every timeout is 60
+  seconds (2026-12-17, your decision); until then a search had 15
+  seconds and a page step 2 minutes.
+- **Failed check**: a check, or a step at the start of a run, that
+  brought no answer the run can use: a
+  refusal, a closed exchange, a timeout, a search that still failed in
+  transit after it was sent again three times, or an answer that is a
+  page or anything other than a list of areas. Since 2026-12-17 every
+  kind is handled alike. Each run counts its failed checks from zero.
+  Tickets that someone else locks first do not make a failed check.
+- **Rest**: the 60-second wait after the first and the second failed
+  check of a run, counted from the answer or from the give-up, and
+  before the first check of a resumed run. Until 2026-12-17 it was the
+  refusal rest, taken only after a run's first refused check.
+- **Reload and restart**: what a run does at its third failed check:
+  the service worker reloads the ticket page and, when the page has
+  loaded again, starts a new run with the ticket count and email
+  address from the prompts. Reloads have no limit (2026-12-17).
 - **Bump**: the tab leaving the ticket page during a run, other than to
   the basket at the end. The site moves it, most often to the waiting
   room when your entry is over, or a reload and restart lands there. A
@@ -136,14 +150,16 @@ searches on.
   the session's ticket count, email address, and totals. No prompts
   open.
 - **Re-entry**: a resume after the tab passed through the waiting
-  room. A re-entry starts the refusal count afresh: the new run gets
-  the refusal rest and the reload and restart again.
+  room. A re-entry starts every count of the monitor and the email
+  from zero, except the re-entries themselves and the time active
+  (2026-12-17).
 - **Banner**: the large box the page steps show at the top left of the
   ticket page, with the run's state, the monitor, and a Stop button.
-- **Monitor**: the line in the banner that shows how long the session
-  has been active, how many checks the site accepted, refused, or
-  answered with a closed exchange, how many timed out, and how many
-  re-entries the session made.
+- **Monitor**: the lines in the banner that show how long the session
+  has been active and how many re-entries it made, and, since the last
+  entry, how many checks the site accepted, refused, or answered with
+  a closed exchange, how many timed out, how many failed in another
+  way, and how many times the page was reloaded.
 - **Desktop notice**: a notification from Chrome that stays on screen
   until you dismiss it. The extension raises one only when tickets are
   in the basket. Until 2026-12-17 it also raised one at every loud
@@ -299,11 +315,15 @@ was answered on 2026-12-16 and P11 on 2026-12-15.
   2026-12-16 R7 also said that the extension does not get around any
   check the site makes on its visitors and never clicks in the
   waiting room; the clicker gets around those two checks.
-- **R8. Refusals are kept to the minimum.** The pace is one the site
-  does not refuse. A refused check gets one long rest, the next one
-  a reload and restart, and after that reload the second refused
-  check ends the session: at most four refusals in each entry. Answers
-  P8 and P11.
+- **R8. Refusals are kept to the minimum, and a failed check never
+  ends the session.** The pace is one the site does not refuse. Every
+  failed check, whatever its kind, gets the rest, and the third failed
+  check of a run a reload and restart. Reloads have no limit, so at
+  worst the page reloads every few minutes (2026-12-17, your
+  decision). Until 2026-12-17 only a refusal counted toward the
+  reload: the second refused check of a run reloaded the page once in
+  each entry, and the fourth refusal of an entry ended the session.
+  Answers P8 and P11.
 - **R9. Seats that cannot be put in the basket are given back.**
   A lock that the extension cannot use is released at once.
 - **R10. A session survives the waiting room.** After a bump, the
@@ -311,7 +331,7 @@ was answered on 2026-12-16 and P11 on 2026-12-15.
   with the session's ticket count, email address, and totals, without
   prompts. Every step of the return waits on a page of the tab
   finishing its load, not on a timer. A page the return does not know
-  is passed over, and a tab stuck on one for 2 minutes rings once.
+  is passed over, and a tab stuck on one for 60 seconds rings once.
   Answers P11.
 
 ## Data sources and calls
@@ -329,12 +349,12 @@ The allowance is not published; it was measured on 2026-12-13 at about
 5 searches a minute. The pace is the pause, set to 13 seconds in
 `flow.js`, which is about 4.5 checks a minute. Your entry
 lasts between about 10 and 30 minutes (P11); after it the site refuses
-every search, the reload at the second refusal or the site itself moves
-the tab to the waiting room, and the return brings the tab back. Each
-entry gets its own count of refusals. When the sign-in lapses during a
-run, the next answer is a page in place of data, and the run ends with
-a loud stop; when the tab lands on the Login page during a return, the
-extension waits for the site, or you, to move it on.
+every search, the reload at the third failed check or the site itself
+moves the tab to the waiting room, and the return brings the tab back.
+Each entry starts its counts from zero. When the sign-in lapses during
+a run, the next answer is a page in place of data, a failed check, and
+the third reloads the page; when the tab lands on the Login page during
+a return, the extension waits for the site, or you, to move it on.
 
 You hold the key to the email web app. It is the shared secret, kept
 with the web app's address in `config.js`, a local file that git
@@ -362,7 +382,7 @@ the basket is unaffected.
 | Search loop | 1 search for each check; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
 | Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer | The number of areas someone else took first |
 | End with tickets | 1 email request, sent again up to twice when it fails in transit | Nothing, fixed |
-| Reload and restart | 1 reload of the ticket page, then a resume | Nothing, fixed; once in each entry |
+| Reload and restart | 1 reload of the ticket page, then a resume | The runs that reach their third failed check; no limit |
 | Return | 1 load of the ticket page each time the site shows its home page, at most 3 in a row; the waiting room and the sign-in callback are loaded by the site | The number of bumps |
 | Resume | 1 basket count, then the search loop | The number of reloads and returns |
 
@@ -425,37 +445,41 @@ The search of stage 2 and stages 4 to 6 are a single call into the
 page: from the search answer to the basket count nothing goes back to
 the service worker.
 
-When the site refuses a check, the run follows the refusal rule (R8,
-`restOrReloadAfterRefusal` in `flow.js`). A check the site accepts in
-between does not reset the count of the run.
+When a check fails, the run follows the failure rule (R8,
+`restOrReloadAfterFailure` in `flow.js`). Every kind of failed check
+counts the same, and a check the site accepts in between does not
+reset the count of the run. The page steps answer each failed check
+as an answer, never as an error, so that the service worker can count
+it.
 
-1. **The first refused check of a run:** the run waits the refusal
-   rest of 60 seconds, counted from the answer, and checks again.
-2. **The second refused check of the run:** the service worker reloads
-   the ticket page, and starts a new run when the page has loaded
-   again. It reloads once in each entry.
-3. **In that new run,** the first refused check again waits the
-   refusal rest. The second, the fourth refused check of the entry,
-   ends the session with a loud stop: the ended ring and the reason on
-   a red banner. The extension then waits for you to
-   start a new session.
-4. **When the reload, or the site itself, sends the tab to the waiting
+1. **The first and the second failed check of a run:** the banner
+   names what failed and which failure of the run it is, out of 3. The
+   run waits the rest of 60 seconds, counted from the answer, or from
+   the give-up for a timeout, and checks again.
+2. **The third failed check of the run:** the service worker reloads
+   the ticket page and starts a new run when the page has loaded
+   again. The new run counts its failed checks from zero, and waits the
+   rest before its first check. Reloads have no limit, so a failed
+   check never ends the session.
+3. **When the reload, or the site itself, sends the tab to the waiting
    room,** the return takes over. The resume after it is a re-entry,
-   which starts the count again from step 1.
+   which starts every count of the monitor from zero, except the
+   re-entries and the time active.
 
-When a search is not answered within 15 seconds, a timeout, the run
-follows the timeout rule (`waitAfterTimeout` in `flow.js`), which works like the
-rule for a closed exchange. Only the search has this limit; a lock,
-basket, or basket count request is never cut off.
-
-1. **The first timeout of the session:** the page steps give the
-   search up, the banner says so with the count, and the run waits 60
-   seconds, counted from the give-up, and searches again.
-2. **The second timeout of the session** ends it with a loud stop:
-   the ended ring and the reason on a red banner.
-
-The count is kept for the whole session: it carries over a reload and
-restart and a re-entry. The monitor and the email show it.
+Every timeout is 60 seconds, and a timeout is a failed check like any
+other (2026-12-17, your decision). The search has its own 60-second
+limit; every call into the page, the check with its lock and basket
+requests included, has the page's 60-second step limit, and the
+service worker gives up 10 seconds later on a page that cannot answer
+at all. A timeout of a step at the start of a run, such as the basket
+count, is a failed check too, and the step is asked again after the
+rest. A banner that times out is logged, and the run goes on. A lock
+or basket request is never cut off in the page, so a check given up
+during one may still be running: the page then holds the next check
+back until it ends, and answers won when it put the tickets in the
+basket ([Appendix: a check given up while it runs](#appendix-given-up-check)).
+A failure of a lock, basket, or basket count request other than a
+timeout still ends the session with a loud stop.
 
 On the ticketing site the extension clicks nothing. Every step is one of the
 site's own requests, sent from your signed-in ticket page, or Chrome
@@ -470,7 +494,7 @@ loading an address in the tab:
 | Release a lock (`sendReleaseLocksRequest`) | `DELETE EDP/BestAvailable/PurgeLocks`: give back the seats held for you, after a partial lock or a refused basket request |
 | Basket timer (`sendBasketTimerRequest`) | `POST Checkout/BasketTimer/RedesignSummaryTimer`: how long the basket holds the tickets, for the email |
 | Open the ticket page (`navigateToTicketPage`) | `https://www.eticketing.co.uk/arsenal/EDP/Event/Index/` and the session's event number, loaded in the tab: the address the home page's **Find Tickets** link points to. The site completes its own sign-in callback on the way |
-| Reload and restart (`reloadTicketPage`) | The ticket page, reloaded by Chrome, at the second refused check of a run |
+| Reload and restart (`reloadTicketPage`) | The ticket page, reloaded by Chrome, at the third failed check of a run |
 | Open the basket page (`openBasketPage`) | `https://www.eticketing.co.uk/arsenal/Checkout/Basket`, loaded by the page itself once tickets are in the basket and the email is sent; by Chrome when the page is gone |
 
 Because the event number comes from the page you started on, a return
@@ -507,7 +531,7 @@ worker reads its address and acts:
   which the site moves on by itself. On the Login page, if the site
   asks for your password, you sign in and that moves it on.
 - **The safety net:** when the tab stays outside the waiting room for
-  2 minutes without loading a new page, the ended ring plays once and
+  60 seconds without loading a new page, the ended ring plays once and
   the service worker's log names the page, so that you take over. Open the
   game's ticket page in the tab and the search starts by itself; click
   the toolbar icon to end the session instead. The return keeps
@@ -553,19 +577,23 @@ The design rests on these decisions:
   gains nothing: at 8 and at 10 seconds the site still accepted about
   5 a minute. A burst at the start is not used either; after a burst
   of 6 the site refused every search for the next minute.
-- **A refusal gets one rest, the next a reload and restart, and two
-  more end the session** (R8, your decisions of 2026-12-13; the reload
-  was added that evening, after sessions ended on two refusals a few
-  minutes in, long before the entry expired). After a refused check
-  the run waits the refusal rest of 60 seconds. At the next refused
-  check, whenever it comes, the service worker reloads the tab and
-  resumes when the ticket page has loaded again. The resumed run rests once more
-  after a refused check, and its second refused check, the fourth of
-  the entry, ends the session with a loud stop. When the reload lands
-  in the waiting room, the return takes over. Until 2026-12-15 the
-  service worker waited 30 seconds after the reload and ended the
-  session when the tab was not on the ticket page by then. A refusal
-  of any other request ends the run at once.
+- **Every failed check gets the rest, and the third of a run a
+  reload and restart, with no limit** (R8, 2026-12-17, your decision:
+  all errors behave the same, "worst case, we will reload the page
+  every 2-3 minutes"). A refusal, a closed exchange, a timeout, a
+  search that failed in transit on every try, and an answer that is a
+  page or not a list of areas are all failed checks. The first and the
+  second of a run each wait the rest; the third reloads the tab, and
+  the run after the reload counts from zero. When the reload lands in
+  the waiting room, the return takes over. A refusal of any request
+  other than the search ends the session at once.
+  The rule it replaced: a refusal got one rest, the next a reload and
+  restart, once in each entry, and the fourth refusal of an entry ended
+  the session (your decisions of 2026-12-13; the reload was added that
+  evening, after sessions ended on two refusals a few minutes in, long
+  before the entry expired). Until 2026-12-15 the service worker
+  waited 30 seconds after the reload and ended the session when the
+  tab was not on the ticket page by then.
 - **A session survives the waiting room** (2026-12-15, your decision).
   A bump, whether the site moves the tab during a run or the reload
   and restart lands in the waiting room, leads into the return, and
@@ -629,11 +657,14 @@ The design rests on these decisions:
   trill, played at the bot check and again every minute.
 - **The return waits on the tab, not on a timer** (2026-12-15). Each
   step starts when a page of the tab has finished loading. The resumed
-  run waits one pause before its first request, because the ticket
-  page sends its own search as it loads.
-- **Each entry has its own count of refusals** (2026-12-15, your
-  decision). A re-entry gets the refusal rest and the reload and
-  restart again; the monitor's totals carry on.
+  run waits the rest before its first request, because the ticket
+  page sends its own search as it loads. Until 2026-12-17, when you
+  asked for every wait to be a minute, it waited one pause.
+- **Each entry starts its counts from zero** (2026-12-17, your
+  decision). A re-entry zeroes every count of the monitor and the
+  email, except the re-entries and the time active. From 2026-12-15
+  to 2026-12-17 a re-entry restarted only the count of reloads, and
+  the monitor's totals carried on.
 - **The return passes over every page it does not know** (2026-12-16,
   your decision). It acts only on the waiting room, the home page, and
   the ticket page, and waits out every other page, a page that could
@@ -642,7 +673,7 @@ The design rests on these decisions:
   2026-12-16 that stopped a session on the sign-in service's Login
   page, which the site moved on to the ticket page by itself a few
   seconds later. A real dead end, such as a captcha, an error page,
-  or another game's page, is caught by the safety net: 2 minutes
+  or another game's page, is caught by the safety net: 60 seconds
   without a new page rings once and names the page in the service
   worker's log.
 - **Stop, the toolbar icon, or closing the tab end a session for
@@ -677,15 +708,19 @@ The design rests on these decisions:
   basket, and end asked for earlier that day). The email names the
   signed-in user, read from the page's account menu as the first name
   and the membership number, and closes with the session's time
-  active, attempts, failures, closed exchange answers, timeouts, and re-entries.
+  active and re-entries, and, since the last entry, the attempts,
+  refusals, closed exchange answers, timeouts, other errors, and
+  reloads.
   A session
   that ends without tickets sends nothing: the ended ring and the red
   banner tell you.
-- **The banner carries a monitor** (2026-12-13, your request). It
-  shows the time the session has been active and the number of
-  accepted, refused, and closed checks, and the number of re-entries
-  (added 2026-12-15). It carries on over a reload and restart and over
-  a resume, and it keeps its last values when the session ends. The
+- **The banner carries a monitor** (2026-12-13, your request). Its
+  first line shows the time the session has been active and the number
+  of re-entries (added 2026-12-15). Its second line shows, since the
+  last entry, the number of accepted, refused, closed, and timed-out
+  checks, of other errors, and of reloads (2026-12-17). It carries on
+  over a reload and restart and over a resume, starts its counts again
+  at a re-entry, and keeps its last values when the session ends. The
   banner is large enough to read from across a room: up to 860 pixels
   wide, with 26-pixel text and a 34-pixel monitor.
 - **The banner and the waiting room monitor sit at the top left**
@@ -694,29 +729,33 @@ The design rests on these decisions:
   could cover the extension's toolbar icon, which you click to end a
   session. The first version of the extension, in the repository's
   root folder, moved its banner the same day.
-- **A failure in transit is tried again, then ends the run.** A
+- **A failure in transit is tried again, then is a failed check.** A
   request that fails on the network or with a server error is sent
-  again up to three times with a growing wait. After that the run ends
-  with a loud stop.
-- **A closed exchange waits a minute; the fourth ends the session**
-  (2026-12-14, your decision). The club closed the exchange for event
-  3984 between 08:29 and 08:45 that morning while the regular sale
-  stayed open. After each closed exchange answer the search loop waits
-  60 seconds and searches again, and the banner says so with the
-  count. The fourth closed exchange answer of a session, about three
-  minutes after the first, ends it with a loud stop. The count carries
-  over a reload and restart and a resume, and the monitor and the email
-  show it.
+  again up to three times with a growing wait. For the search, a
+  failure after that is a failed check (2026-12-17); for every other
+  request it ends the session with a loud stop, as it did for the
+  search until then. An answer that is a page in place of data is
+  handled the same way, by the same date.
+- **A closed exchange waits a minute** (2026-12-14, your decision).
+  The club closed the exchange for event 3984 between 08:29 and 08:45
+  that morning while the regular sale stayed open. After a closed
+  exchange answer the search loop waits the rest and searches again,
+  and the banner says so. Since 2026-12-17 a closed exchange answer is
+  a failed check like any other; until then the fourth of a session,
+  about three minutes after the first, ended it with a loud stop.
 - **A search that times out is handled like a closed exchange**
   (2026-12-16, your decision: "handle like closed: first wait, second
   stop with the sound"). In the live test that day the site answered
   check 33 after 89,938 ms and check 38 after 159,961 ms, and at
   12:03:25 the two-minute limit on a page step ended the session with
   "The page step sendSearchLockAndBasketRequests gave no answer within
-  120 seconds". Now the page steps give a search up after 15 seconds;
-  the first timeout of a session waits 60 seconds and the second ends
-  it with a loud stop. The two-minute limit stays as the backstop for
-  every page step.
+  120 seconds". From 2026-12-16 to 2026-12-17 the page steps gave a
+  search up after 15 seconds, the first timeout of a session waited 60
+  seconds, the second ended it with a loud stop, and the two-minute
+  limit on a page step ended the session. Superseded on 2026-12-17 by
+  your decision "all timeouts are 60s. Timeouts are considered a
+  regular failure": the search and every page step give up after 60
+  seconds, and each timeout is a failed check.
 - **Every stop reason is on the red banner** (2026-12-14, your
   request. A stop names the request the site refused or answered
   wrongly and quotes the start of the answer. The service worker shows
@@ -780,8 +819,9 @@ The design rests on these decisions:
   back-and-forward cache, might never end. So each page step is raced
   against the tab leaving the run's page, the tab closing, a page that
   could not load, and Stop: the flow moves on to the return at once.
-  A step still going after 2 minutes answers as a failure and ends the
-  session with a loud stop that names the step. Stop does not cut a
+  A step still going after 60 seconds answers as a timeout, a failed
+  check of the run (2026-12-17; until then a step had 2 minutes and
+  its give-up ended the session with a loud stop). Stop does not cut a
   check short: a check that has locked seats runs on to the basket.
   The email request gives up after 25 seconds and counts as a failure
   in transit, because Chrome stops a service worker that waits more
@@ -821,7 +861,7 @@ A reader must know what the extension does not guarantee:
 - **A session holds the tab.** Closing the tab ends the session
   silently. Reloading the ticket page yourself leads to a resume.
   Taking the tab to any other page during a run starts the return,
-  which waits there for the ticket page and rings after 2 minutes, so
+  which waits there for the ticket page and rings after 60 seconds, so
   press Stop first.
 - **The return knows the pages by address only.** The addresses come
   from the flow recorded on 2026-12-15. The Login page was first seen
@@ -832,8 +872,8 @@ A reader must know what the extension does not guarantee:
   in the banner.
 
 Hover a node for its one-line explanation, where the viewer supports
-tooltips. Dashed arrows are the paths a session takes when the site
-refuses a check or moves the tab.
+tooltips. Dashed arrows are the paths a session takes when a check
+fails, the toggle is switched off, or the site moves the tab.
 
 ⬜ you · 🟪 service worker (`flow.js`) · 🟩 page steps · 🟨 outside service
 
@@ -849,7 +889,9 @@ flowchart LR
 
   SEARCH -->|tickets| LOCK[Lock seats]:::page --> ADD[Add to basket]:::page --> CONFIRM[Confirm basket]:::page --> TELL[Tell you]:::worker --> APP[Email web app]:::ext
 
-  PAUSE -.->|2nd refusal| RELOAD[Reload and restart]:::worker
+  SEARCH -.->|1st, 2nd failed check| REST[Rest]:::worker
+  REST -.->|again| SEARCH
+  SEARCH -.->|3rd failed check| RELOAD[Reload and restart]:::worker
   RELOAD -.-> LOADED
   SEARCH -.->|bump| LOADED
 
@@ -865,24 +907,25 @@ flowchart LR
 
   LOADED -.->|ticket page| RESUME[Resume]:::worker
   RESUME -.->|again| SEARCH
-  PAUSE -.->|4th refusal| STOP[Loud stop]:::worker
+  SEARCH -.->|toggle off| STOP[Loud stop]:::worker
 
   click ICON callback "You click the extension's icon on the ticket page; this starts a session and its first run"
   click ASK callback "The service worker asks for the ticket count, 1 or 2, and the email address, and keeps both for the session"
   click SEARCH callback "One check: a search of the ticket exchange for the wanted quantity; when it lists tickets, the lock, basket, and count follow in the same call into the page"
-  click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer; 60 seconds after a refused check, once before the reload and once after it, in each entry"
-  click RELOAD callback "At the second refused check the service worker reloads the tab; what the tab loads decides what follows"
-  click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it; any other page is passed over, and 2 minutes without a new page ring once"
+  click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer"
+  click REST callback "After the first and the second failed check of a run, of any kind: 60 seconds from the answer or the give-up"
+  click RELOAD callback "At the third failed check of a run the service worker reloads the tab, with no limit; what the tab loads decides what follows"
+  click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it; any other page is passed over, and 60 seconds without a new page ring once"
   click BOT callback "Queue-it's check that a person is present: the ended ring plays once, the icon shows CLICK, and the waiting room clicker clicks Join waiting Room; a captcha is yours"
   click ROOM callback "The queue in front of the site; the extension waits until the waiting room sends the tab back"
   click OPEN callback "The site showed its home page: the service worker opens the game's ticket page, at most 3 times in a return"
-  click RESUME callback "A new run on the loaded ticket page with the session's ticket count, email, and totals; a re-entry after the waiting room"
+  click RESUME callback "A new run on the loaded ticket page with the session's ticket count, email, and totals, after the rest; a re-entry after the waiting room zeroes the counts"
   click LOCK callback "Asks the site to hold seats in the first listed area, in the same call as the search; this is what takes them from other supporters"
   click ADD callback "Asks the site to put the locked seats in the basket at the adult price, in the same call"
   click CONFIRM callback "Reads the basket count, in the same call, and compares it with the count at the start of the run"
   click TELL callback "The session ends; green banner, win ring, desktop notice, email, and the basket page opens"
   click APP callback "A Google Apps Script deployment in your Google account that emails the address from the prompts"
-  click STOP callback "Red banner with the reason and the ended ring"
+  click STOP callback "Red banner with the reason and the ended ring; also when a lock or basket request fails"
 
   classDef edge fill:#e2e8f0,stroke:#475569,color:#111;
   classDef worker fill:#e9d5ff,stroke:#7c3aed,color:#111;
@@ -893,6 +936,13 @@ flowchart LR
 ```
 
 ### What was tested, and what was not
+
+Every test below ran before 2026-12-17, under the rules the failure
+rule replaced: the refusal rule, by which a run rested after its first
+refused check and reloaded the page at its second, once in each entry,
+and the timeout rule, by which the second timeout of a session ended
+it, with a search timeout of 15 seconds and a page step limit of 2
+minutes.
 
 The restructure of 2026-12-16, which moved the story into `flow.js` and
 the requests into the page steps, ran once on the live site on the
@@ -972,7 +1022,7 @@ it. The extension never touches the page's own requests, so this
 belongs to the test, not to the design.
 
 Not yet tested: the email for tickets in the basket sent by the
-service worker itself, a pair (P9), the timeout rule, a lapsed
+service worker itself, a pair (P9), the failure rule of 2026-12-17, a lapsed
 sign-in, whether the lock counts against the allowance, a start
 from the waiting room, and the waiting room clicker. The return has run in Chrome only up to the
 sign-out step, and the resume not at all.
@@ -990,7 +1040,9 @@ sign-out step, and the resume not at all.
    13-second pace little of the allowance is spare, and a refused lock
    ends the run today.
 5. **Take a pair** on a game that lists one (P9).
-6. **Try it on a busy game.**
+6. **Watch the failure rule on a live entry:** two rests, the reload at
+   the third failed check, and a new run that counts from zero.
+7. **Try it on a busy game.**
 
 Live sessions follow these rules:
 
@@ -1006,11 +1058,6 @@ Live sessions follow these rules:
   after a short wait would cost at most a few seconds when the seats
   are still free.
 - **Which game** the next live session uses.
-- **A search answered with a page.** When an answer is a page in place
-  of data, the run ends the session with a loud stop, even if the site
-  was moving the tab to the waiting room at that moment. The recorded
-  ends of entries began with refusals, which lead into the return. The
-  stop could lead into the return as well.
 - **The waiting room's other pages.** Every page on
   `hd-queue.eticketing.co.uk` other than the bot check is taken for the
   queue and waited out, an error page of the waiting room included.
@@ -1022,7 +1069,7 @@ Live sessions follow these rules:
 | File | Part | What it holds |
 |---|---|---|
 | `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications` (for the desktop notice of a win), `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor and, since 2026-12-16, the waiting room clicker. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
-| `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the refusal and closed exchange rules, the return, the bot check wait, and the endings. Read this file first |
+| `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the failure rule, the return, the bot check wait, and the endings. Read this file first |
 | `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page, the banner with its Stop button, and the time limit of a step |
 | `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page of the ticketing site goes through, the waiting room's own gate for the monitor and the clicker, the start of each, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
 | `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, opening the start window and checking its answer again, the desktop notice of a win, the rings, the email request, the keep-awake, the note of a running session in storage, and the report of a lost session |
@@ -1075,26 +1122,49 @@ names another file.
 | Setting | Value | Meaning |
 |---|---|---|
 | `PAUSE_MS` | 13 seconds | The pause |
-| `REFUSAL_REST_MS` | 60 seconds | The refusal rest |
-| `CLOSED_REST_MS` | 60 seconds | The wait after a closed exchange answer |
-| `CLOSED_ALLOWED` | 4 | Closed exchange answers in a session; the last one ends it |
-| `SEARCH_TIMEOUT_MS` | 15 seconds | How long a search may take to answer in full before the page steps give it up: a timeout |
-| `TIMEOUT_REST_MS` | 60 seconds | The wait after a timeout, counted from the give-up |
-| `TIMEOUTS_ALLOWED` | 2 | Timeouts in a session; the last one ends it |
-| `REFUSALS_ALLOWED` | 1 | Refused checks the run rests after, counted from the last reload; the next one reloads the page or ends the session |
-| `RELOADS_ALLOWED` | 1 | Times a session reloads the page and restarts in each entry |
+| `REST_MS` | 60 seconds | The rest |
+| `FAILURES_BEFORE_RELOAD` | 3 | Failed checks in a run; the last one reloads the page |
+| `SEARCH_TIMEOUT_MS` | 60 seconds | How long a search may take to answer in full before the page steps give it up: a timeout |
 | `TRANSIENT_RETRIES`, in `page_steps.js` | 3 | Times a request that failed in transit is sent again |
 | `RETURNS_ALLOWED` | 3 | Times in a return the service worker opens the ticket page from the home page; after that the home page is passed over |
-| `STUCK_MS` | 2 minutes | The safety net: a return that loads no new page outside the waiting room for this long rings once and names the page in the service worker's log |
+| `STUCK_MS` | 60 seconds | The safety net: a return that loads no new page outside the waiting room for this long rings once and names the page in the service worker's log |
 | `KEEP_AWAKE_MS`, in `background.js` | 20 seconds | How often the keep-awake calls Chrome while a session runs |
-| `STEP_LIMIT_MS`, in `tab.js` | 2 minutes | The longest one page step may take before it answers as a failure; the service worker gives up 10 seconds later for a page that cannot answer |
-| `EMAIL_TIMEOUT_MS`, in `background.js` | 25 seconds | How long one email request waits for its answer before it counts as a failure in transit |
+| `STEP_LIMIT_MS`, in `tab.js` | 60 seconds | The longest one page step may take before it answers as a timeout, a failed check; the service worker gives up 10 seconds later for a page that cannot answer |
+| `EMAIL_TIMEOUT_MS`, in `background.js` | 25 seconds | How long one email request waits for its answer before it counts as a failure in transit; kept under the 30 seconds after which Chrome stops a service worker waiting on a fetch, so it is the one timeout not set to 60 seconds |
 | `RINGS`, in `ring.js` | Win: four rising notes, three times, 2.4 seconds. Ended: three falling notes, twice, 2.8 seconds | The notes, pace, and volume of the two rings |
 | `TOOLBAR`, in `background.js` | **ON**, green, while a run searches; **CLICK**, grey, while the tab is in the waiting room | The badge and the line shown when you point at the icon |
 
 `RESTART_WAIT_MS`, the 30-second wait between the reload and the
 restart, was removed on 2026-12-15: the resume waits for the ticket
-page to finish loading.
+page to finish loading. `REFUSALS_ALLOWED`, `RELOADS_ALLOWED`,
+`CLOSED_ALLOWED`, `TIMEOUTS_ALLOWED`, and the three separate rests for
+a refusal, a closed exchange, and a timeout were replaced on
+2026-12-17 by `REST_MS` and `FAILURES_BEFORE_RELOAD`. On the same day
+`SEARCH_TIMEOUT_MS` went from 15 seconds, and `STEP_LIMIT_MS` and
+`STUCK_MS` from 2 minutes, to 60 seconds.
+
+### A check given up while it runs <a id="appendix-given-up-check"></a>
+
+The check is one call into the page: the search and, when it lists
+tickets, the lock, basket, and basket count. When that call gives no
+answer within 60 seconds, the service worker counts a timeout, but the
+lock and basket requests go on in the page, because a lock is never
+cut off. Three rules keep that from going unseen (`page_steps.js`,
+`run`; `flow.js`, `startRun`):
+
+- **The next check sends nothing while it runs.** It waits for the
+  check given up, within its own 60 seconds. When that check put the
+  tickets in the basket, it answers won and the win follows as usual.
+  When it ended without tickets, the banner says so and the run
+  pauses and checks again. When it is still running, the waiting
+  check is a timeout too.
+- **A check given up that has ended is not counted twice.** The next
+  check reads its outcome: won when it took the tickets, and otherwise
+  a fresh search.
+- **A reload does not hide seats it took.** When a run ends with a
+  check given up and still running, the next run compares its basket
+  count with the one the run before read at its start; a rise by the
+  tickets wanted is a win.
 
 ### Requests <a id="appendix-requests"></a>
 
@@ -1193,9 +1263,10 @@ after the queue, 2026-12-16), and the Login page
 moved on to the ticket page by itself after a few seconds with no
 password asked). The service worker still names them in its log.
 
-When the tab loads no new page outside the waiting room for 2 minutes,
-the safety net plays the ended ring once and names the page in the
-service worker's log; a new page loading starts the 2 minutes again.
+When the tab loads no new page outside the waiting room for 60
+seconds, the safety net plays the ended ring once and names the page
+in the service worker's log; a new page loading starts the 60 seconds
+again. Until 2026-12-17 it waited 2 minutes.
 Until 2026-12-17 a desktop notice named the page and stayed until a
 new page loaded.
 
@@ -1251,7 +1322,7 @@ app's `/exec` address:
 | `secret` | The shared secret |
 | `to` | The address from the prompts |
 | `subject` | `Arsenal tickets in basket`, followed by the signed-in user |
-| `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the attempts (searches sent), the failures (searches refused), the closed exchange answers, the timeouts, and the re-entries |
+| `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the re-entries, and, since the last entry, the attempts (searches sent), the refusals, the closed exchange answers, the timeouts, the other errors, and the reloads |
 
 A request that fails in transit, gets no answer within 25 seconds, or
 fails with a server error is sent again up to twice with a growing

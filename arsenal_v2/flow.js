@@ -13,20 +13,15 @@
 //   page_steps.js  the steps run inside the ticket page: requests and banner
 //   tab.js         where the tab is, waiting on its pages, running page steps
 //   background.js  prompts, rings, the win notice, email, keep-awake, storage
-// The words used here (session, run, check, pause, refusal, return, ...) are
+// The words used here (session, run, check, pause, rest, failed check, return, ...) are
 // defined in docs/TICKET_EXTENSION.md.
 
 const PAUSE_MS = 13 * 1000;         // the pause: from a check's answer to the next check; never refused (2026-12-13)
-const REFUSAL_REST_MS = 60 * 1000;  // the refusal rest after a run's first refused check
-const REFUSALS_ALLOWED = 1;         // refused checks a run rests after; the next one reloads or ends the session
-const RELOADS_ALLOWED = 1;          // reloads and restarts in each entry; a re-entry starts the count again
-const CLOSED_REST_MS = 60 * 1000;   // the wait after a closed exchange answer
-const CLOSED_ALLOWED = 4;           // closed exchange answers in a session; the last one ends it
-const SEARCH_TIMEOUT_MS = 15 * 1000; // a search not answered by then is given up: a timeout
-const TIMEOUT_REST_MS = 60 * 1000;   // the wait after a timeout, counted from the give-up
-const TIMEOUTS_ALLOWED = 2;          // timeouts in a session; the last one ends it
+const REST_MS = 60 * 1000;          // the rest: after a failed check, and before a new run's first check (2026-12-17)
+const FAILURES_BEFORE_RELOAD = 3;   // failed checks in a run; the last one reloads the page, with no limit on reloads (2026-12-17)
+const SEARCH_TIMEOUT_MS = 60 * 1000; // a search not answered by then is given up: a failed check (2026-12-17)
 const RETURNS_ALLOWED = 3;          // times in a return the home page opens the ticket page; after that it is waited out
-const STUCK_MS = 2 * 60 * 1000;     // the safety net: a return with no new page for this long rings once (2026-12-16)
+const STUCK_MS = 60 * 1000;         // the safety net: a return with no new page for this long rings once (2026-12-17)
 const BASKET_PAGE = `https://${TICKET_HOST}/arsenal/Checkout/Basket`;
 const EXCHANGE_TOGGLE_LABEL = "Include Tickets Posted on Ticket Exchange";
 // Requests that fail in transit are sent again 3 times: TRANSIENT_RETRIES in page_steps.js.
@@ -113,8 +108,8 @@ async function runSession(session) {
   for (;;) {                                           // one pass per run
     // A run ends in one of three ways:
     //   { won: true }     tickets are in the basket: the session ends here.
-    //   { reload: true }  the run's second refused check: the extension is to
-    //                     reload the ticket page (restOrReloadAfterRefusal).
+    //   { reload: true }  the run's third failed check: the extension is to
+    //                     reload the ticket page (restOrReloadAfterFailure).
     //   { bumped: true }  the site itself moved the tab off the ticket page
     //                     during the run, usually to its waiting room. Chrome
     //                     reported the move, and the run's next step threw
@@ -131,9 +126,13 @@ async function runSession(session) {
     if (outcome.won) {
       return await tellYouTicketsAreInBasket(session);
     }
+    // A check given up while still running may yet put seats in the basket
+    // after the page is gone; the next run compares its basket count with
+    // this run's (startRun).
+    session.basketBeforeGivenUpCheck = session.run?.checkGivenUp ? session.run.basketBefore : null;
     session.run = null;                                // no run is active until the ticket page is back
     if (outcome.reload) {
-      await reloadTicketPage(session);                 // second refused check of the run
+      await reloadTicketPage(session);                 // third failed check of the run
     }
     // Both a reload and a bump come here. Neither says where the tab ends up:
     // a reload lands on the ticket page when the entry is still valid and on
@@ -151,7 +150,8 @@ async function runSession(session) {
 // tickets are in the basket. Returns { won } or { reload }. Throws LoudStop to
 // end the session, and TabLeftRunPage when the tab leaves the page.
 async function searchUntilTickets(session, documentId, howBack) {
-  await startRun(session, documentId, howBack);
+  const started = await startRun(session, documentId, howBack);
+  if (started) return started;                         // { won } or { reload }, before the first check
 
   for (;;) {
     throwIfRunOver(session);                           // Stop pressed, tab closed or moved
@@ -163,20 +163,17 @@ async function searchUntilTickets(session, documentId, howBack) {
     if (answer.toggleOff) {
       throw new LoudStop(`The page's "${EXCHANGE_TOGGLE_LABEL}" toggle was switched off during the run.`);
     }
-    if (answer.refused) {
-      if (await restOrReloadAfterRefusal(session, answer)) return { reload: true };
-      continue;
-    }
-    if (answer.closed) {
-      await waitWhileExchangeClosed(session, answer);
-      continue;
-    }
-    if (answer.timedOut) {
-      await waitAfterTimeout(session, answer);
+    if (answer.failed) {
+      if (await restOrReloadAfterFailure(session, answer)) return { reload: true };
       continue;
     }
     if (answer.lost) {
       await showOnBanner(session, "Someone else took the seats first. Searching again.");
+      await waitInRun(session, PAUSE_MS, answer.waitFrom);
+      continue;
+    }
+    if (answer.earlierCheckEnded) {
+      await showOnBanner(session, "The check given up earlier has ended without tickets. Searching again.");
       await waitInRun(session, PAUSE_MS, answer.waitFrom);
       continue;
     }
@@ -187,10 +184,12 @@ async function searchUntilTickets(session, documentId, howBack) {
   }
 }
 
-// The start of every run: banner, exchange toggle, the pause after a
-// return, and the basket count to compare with at the end.
+// The start of every run: banner, exchange toggle, the rest after a
+// return, and the basket count to compare with at the end. Returns null, or
+// { reload } when its page steps timed out three times, or { won } when a
+// check given up in the run before put the tickets in the basket after all.
 async function startRun(session, documentId, howBack) {
-  session.run = { documentId, refused: 0, basketBefore: null, user: null, game: null };
+  session.run = { documentId, failures: 0, checkGivenUp: false, basketBefore: null, user: null, game: null };
   session.tab.runDocumentId = documentId;
   session.tab.leftRunPage = null;
   showOnToolbarIcon(session.tabId, TOOLBAR.searching); // "ON" on the toolbar icon while the run lasts
@@ -198,12 +197,15 @@ async function startRun(session, documentId, howBack) {
     console.log(`Arsenal extension: starting a new run in tab ${session.tabId}. ${howBack}`);
   }
 
-  await injectPageSteps(session);
+  const loaded = await stepOfRun(session, "loading the page steps", () => injectPageSteps(session));
+  if (loaded.reload) return loaded;
   await showOnBanner(session, `Searching for ${session.ticketCount === 1 ? "1 ticket" : `${session.ticketCount} tickets together`}.`);
   if (!session.eventId) {
     throw new LoudStop("This is not a ticket page: its address holds no event number.");
   }
-  const page = await inPage(session, "readTicketPage");
+  const read = await stepOfRun(session, "readTicketPage", () => inPage(session, "readTicketPage"));
+  if (read.reload) return read;
+  const page = read.value;
   if (page.toggle === "off") {
     throw new LoudStop(
       `The page's "${EXCHANGE_TOGGLE_LABEL}" toggle is off, so ticket exchange seats would not be searched. ` +
@@ -214,13 +216,51 @@ async function startRun(session, documentId, howBack) {
   await rememberSession(session);
 
   if (howBack) {
-    // The ticket page sends its own search as it loads, so a new run waits
-    // one pause before it asks the site anything.
-    await showOnBanner(session, `${howBack} Searching after one pause.`);
-    await waitInRun(session, PAUSE_MS);
+    // The ticket page sends its own search as it loads, and a return most
+    // often follows failed checks, so a new run rests before it asks the
+    // site anything (2026-12-17, your decision: every wait a minute).
+    await showOnBanner(session, `${howBack} Searching after a ${REST_MS / 1000}-second rest.`);
+    await waitInRun(session, REST_MS);
   }
-  session.run.basketBefore = await inPage(session, "sendBasketCountRequest");
+  const counted = await stepOfRun(session, "sendBasketCountRequest", () => inPage(session, "sendBasketCountRequest"));
+  if (counted.reload) return counted;
+  session.run.basketBefore = counted.value;
   session.stopsRing = true;                            // from here on every stop rings
+
+  const before = session.basketBeforeGivenUpCheck;
+  session.basketBeforeGivenUpCheck = null;
+  if (before != null && counted.value >= before + session.ticketCount) {
+    console.log("Arsenal extension: the check given up in the run before put the tickets in the basket.");
+    return { won: true };
+  }
+  return null;
+}
+
+// A page step at the start of a run. A step the page gave no answer to
+// within STEP_LIMIT_MS is a failed check of the run, like any other (R8,
+// 2026-12-17, your decision): it is asked again after the rest, and the third
+// failure reloads the page. Returns { value } or { reload: true }.
+async function stepOfRun(session, step, call) {
+  for (;;) {
+    try {
+      return { value: await call() };
+    } catch (error) {
+      if (!(error instanceof StepTimedOut)) throw error;
+      const answer = countTimeout(session, { step, message: error.message });
+      await rememberSession(session);
+      if (await restOrReloadAfterFailure(session, answer)) return { reload: true };
+    }
+  }
+}
+
+// Counts a page step given up at its limit as a failed check of the run, and
+// returns it as one, with the rest counting from the give-up.
+function countTimeout(session, { step, message }) {
+  session.totals.timeouts += 1;
+  session.run.failures += 1;
+  const answer = { failed: "timedOut", detail: STEP_LIMIT_MS, step, message, waitFrom: performance.now() };
+  console.warn(`Arsenal extension: ${whatFailed(answer, session.totals.checks)} ${message}`);
+  return answer;
 }
 
 // --------------------------------------------------------- the run's steps
@@ -242,6 +282,16 @@ async function checkAndTakeTickets(session) {
       searchTimeoutMs: SEARCH_TIMEOUT_MS,
     });
   } catch (error) {
+    // A check the page gave no answer to within STEP_LIMIT_MS is a failed
+    // check. It may still be running in the page; the page holds the next
+    // check back until it ends (page_steps.js, `run`).
+    if (error instanceof StepTimedOut) {
+      totals.checks += 1;
+      session.run.checkGivenUp = true;
+      const answer = countTimeout(session, { step: null, message: error.message });
+      await rememberSession(session);
+      return answer;
+    }
     // A check that failed after the site answered its search still counts.
     if (error?.counted) {
       totals.checks += 1;
@@ -250,21 +300,17 @@ async function checkAndTakeTickets(session) {
     }
     throw error;
   }
+  session.run.checkGivenUp = false;                    // any answer means no check is left running
   if (answer.toggleOff) return answer;
 
-  // The moment the pause counts from, on this service worker's clock.
+  // The moment the pause or the rest counts from, on this service worker's clock.
   answer.waitFrom = performance.now() - (answer.waitFromMsAgo ?? 0);
+  if (answer.earlierCheckEnded) return answer;         // no search was sent
   totals.checks += 1;
-  if (answer.refused) {
-    totals.refused += 1;
-    session.run.refused += 1;
-    console.warn(`Arsenal extension: check ${totals.checks} refused with status ${answer.refused}`);
-  } else if (answer.closed) {
-    totals.closed += 1;
-    console.warn(`Arsenal extension: check ${totals.checks} found the ticket exchange closed: ${answer.closed}`);
-  } else if (answer.timedOut) {
-    totals.timeouts += 1;
-    console.warn(`Arsenal extension: check ${totals.checks} timed out: no answer within ${answer.timedOut / 1000} seconds`);
+  if (answer.failed) {
+    totals[FAILED_CHECK_TOTAL[answer.failed]] += 1;
+    session.run.failures += 1;
+    console.warn(`Arsenal extension: ${whatFailed(answer, totals.checks)}`);
   } else {
     totals.accepted += 1;
   }
@@ -272,75 +318,59 @@ async function checkAndTakeTickets(session) {
   return answer;
 }
 
-// A refused check: the first of the run rests; the next one reloads the page
-// once in each entry; after that the session ends (R8). Returns true when the
-// page is to be reloaded.
-async function restOrReloadAfterRefusal(session, { refused: status, waitFrom }) {
-  const check = session.totals.checks;
-  const canReload = session.totals.reloads < RELOADS_ALLOWED;
+// The session total each kind of failed check is counted in.
+const FAILED_CHECK_TOTAL = {
+  refused: "refused",
+  closed: "closed",
+  timedOut: "timeouts",
+  unreachable: "errors",
+  badAnswer: "errors",
+};
 
-  if (session.run.refused <= REFUSALS_ALLOWED) {
+// A failed check, every kind alike (R8, 2026-12-17, your decision): the
+// first and second of the run rest a minute from the answer, or from the
+// give-up, and search again; the third reloads the ticket page, and the run
+// after the reload counts from zero. Reloads have no limit, so a failed check
+// never ends the session. Returns true when the page is to be reloaded.
+async function restOrReloadAfterFailure(session, answer) {
+  const failures = session.run.failures;
+  const which = `Failure ${failures} of ${FAILURES_BEFORE_RELOAD} in this run`;
+
+  if (failures < FAILURES_BEFORE_RELOAD) {
     await showOnBanner(
       session,
-      `The site refused check ${check} (status ${status}). Resting ${REFUSAL_REST_MS / 1000} seconds; ` +
-        `the next refusal ${canReload ? "reloads the page." : "ends the run."}`,
+      `${whatFailed(answer, session.totals.checks)} ${which}: resting ${REST_MS / 1000} seconds, then searching again.`,
     );
-    await waitInRun(session, REFUSAL_REST_MS, waitFrom); // the refusal rest: 60 seconds from the answer
+    await waitInRun(session, REST_MS, answer.waitFrom); // the rest: a minute from the answer
     return false;
   }
-  if (canReload) {
-    session.totals.reloads += 1;
-    await rememberSession(session);
-    await showOnBanner(
-      session,
-      `The site refused check ${check} too (status ${status}). ` +
-        "Reloading the page; a new run starts when the ticket page has loaded again.",
-    );
-    return true;
-  }
-  throw new LoudStop(
-    `The ticketing site refused ${session.totals.refused} searches (status ${status}), ` +
-      "and reloading the page did not help. Your entry to the site has most likely expired: " +
-      "reload the ticket page, join the waiting room, and start again.",
-  );
-}
-
-// A closed exchange answer waits a minute; the fourth of the session ends it.
-async function waitWhileExchangeClosed(session, { closed: reason, waitFrom }) {
-  const { closed, checks } = session.totals;
-  if (closed >= CLOSED_ALLOWED) {
-    throw new LoudStop(
-      `The ticket exchange stayed closed for this game: the site answered ${closed} searches, ` +
-        `a minute apart, that it is closed ("${reason}"). Start again when the club reopens it.`,
-    );
-  }
+  session.totals.reloads += 1;
+  await rememberSession(session);
   await showOnBanner(
     session,
-    `The ticket exchange is closed for this game (check ${checks}, ${closed} of ${CLOSED_ALLOWED}). ` +
-      `Searching again in ${CLOSED_REST_MS / 1000} seconds.`,
+    `${whatFailed(answer, session.totals.checks)} ${which}: reloading the page; ` +
+      "a new run starts when the ticket page has loaded again.",
   );
-  await waitInRun(session, CLOSED_REST_MS, waitFrom);
+  return true;
 }
 
-// A timeout, a search not answered within 15 seconds, waits a minute; the
-// second of the session ends it (2026-12-16, your decision: handled like a
-// closed exchange).
-async function waitAfterTimeout(session, { waitFrom }) {
-  const { timeouts, checks } = session.totals;
-  if (timeouts >= TIMEOUTS_ALLOWED) {
-    throw new LoudStop(
-      `${timeouts} searches timed out: the ticketing site did not answer them within ${SEARCH_TIMEOUT_MS / 1000} seconds ` +
-        `(the last was check ${checks}). The site is most likely overloaded or down: ` +
-        "check the ticket page by hand, and start again when it answers.",
-    );
+// What went wrong in a failed check, for the banner and the log.
+function whatFailed({ failed, detail, step }, check) {
+  switch (failed) {
+    case "refused":
+      return `The site refused check ${check} (status ${detail}).`;
+    case "closed":
+      return `Check ${check} found the ticket exchange closed for this game ("${detail}").`;
+    case "timedOut":
+      return step
+        ? `The page step ${step} timed out: no answer within ${detail / 1000} seconds.`
+        : `Check ${check} timed out: no answer within ${detail / 1000} seconds.`;
+    case "unreachable":
+    case "badAnswer":
+      return `Check ${check} failed: ${detail}`;
+    default:
+      return `Check ${check} failed (${failed}).`;
   }
-  await showOnBanner(
-    session,
-    `Check ${checks} timed out: the site did not answer it within ${SEARCH_TIMEOUT_MS / 1000} seconds ` +
-      `(timeout ${timeouts} of ${TIMEOUTS_ALLOWED}; the next one ends the session). ` +
-      `Searching again in ${TIMEOUT_REST_MS / 1000} seconds.`,
-  );
-  await waitInRun(session, TIMEOUT_REST_MS, waitFrom);
 }
 
 // ============================================================== the return
@@ -415,7 +445,7 @@ function tellTabIsStuck(session, stuck) {
     ? `${pageAddress(stuck.failed.url)}, which could not load (${stuck.failed.error})`
     : pageAddress(session.tab.page.url);
   console.warn(
-    `Arsenal extension: tab ${session.tabId} has stayed on ${where} for ${STUCK_MS / 60000} minutes ` +
+    `Arsenal extension: tab ${session.tabId} has stayed on ${where} for ${STUCK_MS / 1000} seconds ` +
       "without reaching the game's ticket page. Open the game's ticket page in this tab, and the search " +
       "starts by itself when it loads; to end the session instead, click the extension's icon.",
   );
@@ -471,7 +501,7 @@ async function navigateToTicketPage(session, opening) {
   await chrome.tabs.update(session.tabId, { url: ticketPageUrl(session.eventId) });
 }
 
-// Reloads the ticket page, at the second refused check of a run.
+// Reloads the ticket page, at the third failed check of a run.
 async function reloadTicketPage(session) {
   try {
     await chrome.tabs.reload(session.tabId);
@@ -481,18 +511,18 @@ async function reloadTicketPage(session) {
 }
 
 // How the tab came back, for the banner. A return through the waiting room is
-// a re-entry, which starts the count of reloads again.
+// a re-entry, which starts every count from zero but the re-entries and the
+// session's start time (2026-12-17, your decision).
 function howTabCameBack(session, outcome) {
   const totals = session.totals;
   let howBack;
   if (outcome.startedInWaitingRoom) {
     howBack = "Started from the waiting room.";       // the session's first entry, not a re-entry
   } else if (session.tab.passedWaitingRoom) {
-    totals.reentries += 1;
-    totals.reloads = 0;
+    Object.assign(totals, newTotals(totals.startedAt), { reentries: totals.reentries + 1 });
     howBack = `Back from the site's waiting room: re-entry ${totals.reentries}.`;
   } else if (outcome.reload) {
-    howBack = "The page was reloaded after two refused checks.";
+    howBack = `The page was reloaded after ${FAILURES_BEFORE_RELOAD} failed checks.`;
   } else {
     howBack = "The ticket page was loaded again during the run.";
   }
@@ -584,8 +614,8 @@ function newSession(tabId, page, ticketCount, email, eventId = eventIdOf(page.ur
     ticketCount,
     email,
     eventId,
-    totals: { startedAt: Date.now(), checks: 0, accepted: 0, refused: 0, closed: 0, timeouts: 0, reloads: 0, reentries: 0 },
-    // The active run: its page, its refused checks, the basket count at its
+    totals: newTotals(Date.now()),
+    // The active run: its page, its failed checks, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.
     run: null,
     // Whether a stop rings: false until the first run has
@@ -600,6 +630,13 @@ function newSession(tabId, page, ticketCount, email, eventId = eventIdOf(page.ur
     startsInWaitingRoom: false,
     tab: newTabRecord(page.url, page.documentId),
   };
+}
+
+// The monitor's totals: the session's start time and re-entries, and every
+// other count since the last entry. `errors` counts the failed checks that
+// were neither refused, closed nor timed out.
+function newTotals(startedAt) {
+  return { startedAt, checks: 0, accepted: 0, refused: 0, closed: 0, timeouts: 0, errors: 0, reloads: 0, reentries: 0 };
 }
 
 // The page's Stop button: the session ends at its next step or wait.
@@ -617,8 +654,15 @@ function stopWaitingSession(session) {
   wake(session);
 }
 
+// A banner the page gave no answer to in time is logged and the run goes on:
+// the banner is display only, so its timeout is no failed check.
 async function showOnBanner(session, message, state = "searching", note = "") {
-  await inPage(session, "showBanner", { message, state, totals: session.totals, note });
+  try {
+    await inPage(session, "showBanner", { message, state, totals: session.totals, note });
+  } catch (error) {
+    if (!(error instanceof StepTimedOut)) throw error;
+    console.warn(`Arsenal extension: the banner was not updated: ${error.message} It was to say: ${message}`);
+  }
 }
 
 // Shows a message on the banner once tickets are in the basket, where a page
@@ -631,18 +675,22 @@ async function showWinOnBanner(session, message, note) {
   }
 }
 
-// The closing lines of the email: who, how long the session ran, and how many
-// searches were sent, refused, and timed out.
+// The closing lines of the email: who, how long the session ran, how often it
+// came back from the waiting room, and, since the last entry, how many
+// searches were sent and how each kind failed, and the reloads.
 function sessionSummary(session) {
   const totals = session.totals;
   const seconds = Math.floor((Date.now() - totals.startedAt) / 1000);
   return (
     `Signed-in user: ${session.run.user}\n` +
     `Time active: ${Math.floor(seconds / 60)} min ${seconds % 60} s\n` +
+    `Re-entries: ${totals.reentries}\n` +
+    `Since the last entry:\n` +
     `Attempts: ${totals.checks}\n` +
-    `Failures: ${totals.refused}\n` +
+    `Refused: ${totals.refused}\n` +
     `Exchange closed: ${totals.closed}\n` +
     `Timeouts: ${totals.timeouts}\n` +
-    `Re-entries: ${totals.reentries}`
+    `Other errors: ${totals.errors}\n` +
+    `Reloads: ${totals.reloads}`
   );
 }

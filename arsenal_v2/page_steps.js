@@ -6,7 +6,8 @@
 // called when is in flow.js; the design is in docs/TICKET_EXTENSION.md.
 //
 // A step never throws to the service worker: `run` turns a failure into an
-// answer that names it, and flow.js ends the session loudly with that reason.
+// answer that names it. flow.js counts a timeout as a failed check, and ends
+// the session loudly with any other reason.
 
 (() => {
   // A second injection into the same page keeps the steps it already has.
@@ -34,36 +35,83 @@
     openBasketPage,
   };
 
+  // The check step, the one step that can take seats.
+  const CHECK_STEP = "sendSearchLockAndBasketRequests";
+
+  // A check given up at its limit while it was still running, as
+  // { done, outcome }: `done` settles with its answer, kept in `outcome`.
+  // Its lock and basket requests are not cut off (a lock is never left held),
+  // so it may still put seats in the basket after the give-up. Until it ends,
+  // the next check sends nothing: it waits for this one and answers won when
+  // this one took the tickets, so that seats are never taken unseen and two
+  // checks never run at once (2026-12-17).
+  let givenUpCheck = null;
+
   window.arsenalPageSteps = {
     // Runs one step and settles with { ok: true, value } or { ok: false, error },
-    // within `limitMs`: a step still going then answers as a failure, so that
-    // the service worker's call into the page always ends (Chrome stops a
-    // service worker whose call to an extension API runs over 5 minutes).
-    // `counted` tells the service worker how far a failed check got, so its
-    // totals count it as the page flow did.
-    async run(name, args, limitMs = 2 * 60 * 1000) {
+    // within `limitMs`, a minute: a step still going then answers
+    // { ok: false, timedOut: true }, so that the service worker's call into
+    // the page always ends (Chrome stops a service worker whose call to an
+    // extension API runs over 5 minutes). `counted` tells the service worker
+    // how far a failed check got, so its totals count it as the page flow did.
+    async run(name, args, limitMs = 60 * 1000) {
+      const isCheck = name === CHECK_STEP;
+      let step;
+      if (isCheck && givenUpCheck?.outcome) {
+        // The check given up earlier has ended. Seats it took are reported;
+        // otherwise this check searches as usual.
+        const { outcome } = givenUpCheck;
+        givenUpCheck = null;
+        if (!outcome.ok) {
+          console.warn(`Arsenal extension: the check given up earlier ended with: ${outcome.error}`);
+        }
+        step = outcome.ok && outcome.value?.won ? Promise.resolve(outcome) : settle(name, args);
+      } else if (isCheck && givenUpCheck) {
+        // The check given up earlier is still running: this check waits for it.
+        step = givenUpCheck.done.then((outcome) => {
+          if (outcome.ok && outcome.value?.won) return outcome;
+          if (!outcome.ok) console.warn(`Arsenal extension: the check given up earlier ended with: ${outcome.error}`);
+          return { ok: true, value: { earlierCheckEnded: true, waitFromMsAgo: 0 } };
+        });
+      } else {
+        step = settle(name, args);
+      }
+
       let timer;
       const limit = new Promise((resolve) => {
         timer = window.setTimeout(
-          () => resolve({ ok: false, error: `The page step ${name} gave no answer within ${limitMs / 1000} seconds.` }),
+          () =>
+            resolve({ ok: false, timedOut: true, error: `The page step ${name} gave no answer within ${limitMs / 1000} seconds.` }),
           limitMs,
         );
       });
-      const step = (async () => {
-        try {
-          return { ok: true, value: await steps[name](...args) };
-        } catch (error) {
-          const reason = error?.isStopRun ? error.message : `The extension failed: ${error?.stack ?? error}`;
-          return { ok: false, error: reason, counted: error?.counted ?? null };
-        }
-      })();
       try {
-        return await Promise.race([step, limit]);
+        const answer = await Promise.race([step, limit]);
+        if (isCheck && answer.timedOut && !givenUpCheck) {
+          const record = { done: step, outcome: null };
+          step.then((outcome) => {
+            record.outcome = outcome;
+          });
+          givenUpCheck = record;
+        } else if (isCheck && !answer.timedOut) {
+          givenUpCheck = null;
+        }
+        return answer;
       } finally {
         window.clearTimeout(timer);
       }
     },
   };
+
+  // Runs one step by name and settles with its answer; never rejects.
+  async function settle(name, args) {
+    try {
+      return { ok: true, value: await steps[name](...args) };
+    } catch (error) {
+      const reason = error?.isStopRun ? error.message : `The extension failed: ${error?.stack ?? error}`;
+      return { ok: false, error: reason, counted: error?.counted ?? null };
+    }
+  }
 
   // ------------------------------------------------------------ reading the page
 
@@ -110,20 +158,22 @@
   //
   // Answers one of:
   //   { toggleOff: true }                         the exchange toggle is off; nothing was sent
-  //   { refused: status, waitFromMsAgo }          the site refused the search
-  //   { closed: reason, waitFromMsAgo }           the ticket exchange is closed for the game
-  //   { timedOut: timeoutMs, waitFromMsAgo }      the search was not answered in time; it was given up
+  //   { failed: kind, detail, waitFromMsAgo }     a failed check, one of FAILED_CHECK below
   //   { noTickets: true, answeredInMs, toggle, waitFromMsAgo }
   //   { lost: true, waitFromMsAgo }               tickets were listed, someone else locked them first
   //   { won: true }                               the basket count rose by the tickets wanted
+  // and, from `run` alone, while a check given up earlier was still running:
+  //   { earlierCheckEnded: true, waitFromMsAgo }  it ended within this check's limit without tickets
   // `waitFromMsAgo` is how long before this answer went back the page had the
-  // site's answer (after the locks, for a lost race), measured on the page's
+  // site's answer (the give-up, for a failed check with no answer; after the
+  // locks, for a lost race), measured on the page's
   // monotonic clock, so the flow counts its pause from there, as the page flow
   // did.
   //
-  // A failure is thrown with `counted`: "check" once the search was answered,
-  // "accepted" once it listed areas, so the totals count it as the page flow
-  // did.
+  // Every way a search can fail is answered as a failed check, never thrown,
+  // so that the flow counts it in the run (R8, 2026-12-17). A failure of the
+  // lock or basket requests is thrown with `counted`: "accepted", as the
+  // search listed areas, so the totals count it as the page flow did.
   async function sendSearchLockAndBasketRequests({ eventId, ticketCount, check, basketBefore, searchTimeoutMs }) {
     // The page does not search the exchange while its toggle is off, and the
     // run does not go behind the page's back.
@@ -140,20 +190,20 @@
       const answeredInMs = Math.round(answeredAt - sentAt);
       const msAgo = (since) => performance.now() - since;
 
-      if (answer.timedOut) {
-        return { timedOut: searchTimeoutMs, waitFromMsAgo: msAgo(answeredAt) }; // counted from the give-up
-      }
-      counted = "check";
+      const failed = (kind, detail) => ({ failed: kind, detail, waitFromMsAgo: msAgo(answeredAt) });
 
-      if (answer.refused) {
-        return { refused: answer.refused, waitFromMsAgo: msAgo(answeredAt) };
+      if (answer.failed) {
+        return failed(answer.failed, answer.detail);
       }
       const closedReason = exchangeClosed(answer.json);
       if (closedReason !== null) {
-        return { closed: closedReason, waitFromMsAgo: msAgo(answeredAt) };
+        return failed(FAILED_CHECK.closed, closedReason);
       }
       if (!Array.isArray(answer.json)) {
-        throw stopRun(`The search answered with something other than a list of areas: ${answerStart(answer.text)}`);
+        return failed(
+          FAILED_CHECK.badAnswer,
+          `The search answered with something other than a list of areas: ${answerStart(answer.text)}`,
+        );
       }
       counted = "accepted";
       console.log(
@@ -184,10 +234,20 @@
     }
   }
 
+  // The ways a search fails, as a failed check names them; flow.js counts each
+  // kind in its own total.
+  const FAILED_CHECK = {
+    refused: "refused",         // the site refused the search: status 401, 403 or 429
+    closed: "closed",           // the ticket exchange is closed for the game
+    timedOut: "timedOut",       // no answer within `timeoutMs`: the search was given up
+    unreachable: "unreachable", // a failure in transit on every try
+    badAnswer: "badAnswer",     // a page, a redirect, or anything but a list of areas
+  };
+
   // One search of the ticket exchange, for the wanted quantity only (R1). A
-  // refusal, and a timeout (a search given up after `timeoutMs` with no
-  // answer), are returned, not thrown, so that the flow can wait after them. Any other
-  // failure ends the run.
+  // failure of the request is returned as { failed: kind, detail }, not
+  // thrown, so that the flow counts it as a failed check. Only an error of the
+  // extension itself is thrown.
   async function sendSearchRequest(eventId, ticketCount, timeoutMs) {
     const query = new URLSearchParams({
       AreSeatsTogether: String(ticketCount > 1),
@@ -200,10 +260,16 @@
       return await siteRequest("GET", `/EDP/Seats/AvailableResale?${query}`, undefined, timeoutMs);
     } catch (error) {
       if (error?.refusedStatus) {
-        return { refused: error.refusedStatus };
+        return { failed: FAILED_CHECK.refused, detail: error.refusedStatus };
       }
       if (error?.timedOut) {
-        return { timedOut: true };
+        return { failed: FAILED_CHECK.timedOut, detail: timeoutMs };
+      }
+      if (error?.unreachable) {
+        return { failed: FAILED_CHECK.unreachable, detail: error.message };
+      }
+      if (error?.notData) {
+        return { failed: FAILED_CHECK.badAnswer, detail: error.message };
       }
       throw error;
     }
@@ -317,7 +383,10 @@
 
   // Sends one request to the ticketing site from the signed-in page and returns
   // its status, text, and parsed JSON. A failure in transit is sent again with a
-  // growing wait and then ends the run; a refusal ends the run at once.
+  // growing wait and then thrown with `unreachable`; a refusal is thrown at once
+  // with `refusedStatus`, and a page in place of data with `notData`. The
+  // search turns each into a failed check; for every other request it ends
+  // the session.
   //
   // With `timeoutMs` (the search only), a try that has no full answer within
   // that time is aborted and thrown with `timedOut`, and not sent again:
@@ -391,10 +460,12 @@
 
       const isPage = (response.headers.get("content-type") ?? "").includes("text/html");
       if (response.redirected || isPage) {
-        throw stopRun(
+        const notData = stopRun(
           `The ticketing site answered ${requestName(method, path)} with a page in place of data ` +
             `(${response.url}). The sign-in has most likely lapsed, or the site moved you to its queue.`,
         );
+        notData.notData = true;
+        throw notData;
       }
 
       let json = null;
@@ -406,10 +477,12 @@
       return { status: response.status, text, json };
     }
 
-    throw stopRun(
+    const unreachable = stopRun(
       `The ticketing site could not be reached after ${TRANSIENT_RETRIES + 1} tries ` +
         `(${requestName(method, path)}: ${lastFailure}).`,
     );
+    unreachable.unreachable = true;
+    throw unreachable;
   }
 
   // A request as the stop reason names it: the method and the address without
@@ -480,12 +553,13 @@
       "box-shadow:0 6px 24px rgba(0,0,0,.4)";
     const text = document.createElement("div");
     text.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
-    // The monitor: time active, the count of accepted, refused, closed, and timed-out
-    // searches, and the times the session came back from the waiting room.
+    // The monitor: time active, the times the session came back from the
+    // waiting room, and, since the last entry, the count of accepted, refused,
+    // closed, timed-out, and other failed searches, and of reloads.
     const monitor = document.createElement("div");
     monitor.id = "arsenal-extension-monitor";
     monitor.style.cssText =
-      "margin-top:16px;padding-top:16px;border-top:2px solid rgba(255,255,255,.25);" +
+      "margin-top:16px;padding-top:16px;border-top:2px solid rgba(255,255,255,.25);white-space:pre-line;" +
       "font-size:34px;font-weight:600;font-variant-numeric:tabular-nums";
     const note = document.createElement("div");
     note.style.cssText = "margin-top:12px;color:#fde68a";
@@ -520,8 +594,9 @@
         (seconds >= 3600 ? `${Math.floor(seconds / 3600)}:` : "") +
         `${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
       monitor.textContent =
-        `Active ${clock} · Accepted ${totals.accepted} · Refused ${totals.refused} · Closed ${totals.closed}` +
-        ` · Timeouts ${totals.timeouts ?? 0} · Re-entered ${totals.reentries}`;
+        `Active ${clock} · Re-entered ${totals.reentries}\nThis entry: Accepted ${totals.accepted}` +
+        ` · Refused ${totals.refused} · Closed ${totals.closed} · Timeouts ${totals.timeouts ?? 0}` +
+        ` · Errors ${totals.errors ?? 0} · Reloads ${totals.reloads ?? 0}`;
     };
     made.monitorTimer = window.setInterval(made.showMonitor, 1000);
     return made;

@@ -56,6 +56,11 @@ const ENDED_BY = {
 // The tab left the run's page: a bump. flow.js turns it into the return.
 class TabLeftRunPage extends Error {}
 
+// A page step of a run gave no answer within STEP_LIMIT_MS, or the page gave
+// none at all within STEP_BACKSTOP_MS: a timeout. flow.js counts it as a
+// failed check of the run, like any other (R8, 2026-12-17).
+class StepTimedOut extends Error {}
+
 // ------------------------------------------------------ the tab's pages
 
 // What the extension knows of a session's tab, kept up to date by Chrome's
@@ -304,12 +309,13 @@ async function waitUntilTabLeavesWaitingRoom(session, page, onPage) {
 
 // ------------------------------------------- the one gate for injections
 
-// The longest one step may take in the page. The page answers a step still
-// going after this as a failure, so the service worker's call into the page
-// always ends: Chrome stops a service worker whose call to an extension API
-// runs over 5 minutes. The service worker itself gives up a little later, for
-// a page that cannot answer at all.
-const STEP_LIMIT_MS = 2 * 60 * 1000;
+// The longest one step may take in the page: a minute, as every timeout
+// (2026-12-17, your decision). The page answers a step still going after
+// this as a timeout, so the service worker's call into the page always ends:
+// Chrome stops a service worker whose call to an extension API runs over 5
+// minutes. The service worker itself gives up 10 seconds later, for a page
+// that cannot answer at all, so that the page's own answer always comes first.
+const STEP_LIMIT_MS = 60 * 1000;
 const STEP_BACKSTOP_MS = STEP_LIMIT_MS + 10 * 1000;
 
 // The step of one check. Stop does not cut it short, as in the page flow: a
@@ -383,6 +389,9 @@ async function inPage(session, step, ...args) {
   // An answer that came back as a failure because the page was going away is
   // a bump, not a stop.
   await throwIfTabMoved(session);
+  if (answer?.timedOut) {
+    throw new StepTimedOut(answer.error);
+  }
   const stop = new LoudStop(answer?.error ?? `The page step ${step} gave no answer.`);
   stop.counted = answer?.counted ?? null;
   throw stop;
@@ -390,7 +399,7 @@ async function inPage(session, step, ...args) {
 
 // Settles with `call`, unless first the tab is closed, leaves the run's page,
 // or fails to load a page, you press Stop (when `honourStop`), or the backstop
-// passes.
+// passes, which is a timeout like the page's own.
 function raceAgainstTab(session, call, step, honourStop) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -414,7 +423,7 @@ function raceAgainstTab(session, call, step, honourStop) {
       () =>
         finish(
           reject,
-          new LoudStop(`The ticket page gave no answer to the step ${step} within ${STEP_BACKSTOP_MS / 1000} seconds.`),
+          new StepTimedOut(`The ticket page gave no answer to the step ${step} within ${STEP_BACKSTOP_MS / 1000} seconds.`),
         ),
       STEP_BACKSTOP_MS,
     );
@@ -428,10 +437,15 @@ function raceAgainstTab(session, call, step, honourStop) {
 }
 
 // The page could not be reached: the tab is closed, the tab moved to another
-// page, you stopped the session, or something else failed, which ends the
-// session.
+// page, you stopped the session, the page gave no answer in time (a failed
+// check), or something else failed, which ends the session.
 async function failedToReachPage(session, error) {
-  if (error instanceof SessionStopped || error instanceof TabLeftRunPage || error instanceof LoudStop) {
+  if (
+    error instanceof SessionStopped ||
+    error instanceof TabLeftRunPage ||
+    error instanceof LoudStop ||
+    error instanceof StepTimedOut
+  ) {
     throw error;
   }
   await throwIfTabMoved(session);
@@ -527,7 +541,8 @@ async function showStopOnPage(tabId, reason, totals, note) {
   }
 }
 
-// A call into a page outside a session, given up after the backstop.
+// A call into a page outside a session, given up after the backstop, which
+// stays 10 seconds after the page's own limit; the caller logs the give-up.
 function withTimeLimit(call) {
   let timer;
   const limit = new Promise((resolve, reject) => {

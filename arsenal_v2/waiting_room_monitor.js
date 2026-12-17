@@ -41,8 +41,9 @@ function waitingRoomMonitor(totals) {
       (seconds >= 3600 ? `${Math.floor(seconds / 3600)}:` : "") +
       `${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
     state.numbers.textContent =
-      `Active ${clock} · Accepted ${t.accepted} · Refused ${t.refused} · Closed ${t.closed}` +
-      ` · Timeouts ${t.timeouts ?? 0} · Re-entered ${t.reentries}`;
+      `Active ${clock} · Re-entered ${t.reentries} · This entry: Accepted ${t.accepted}` +
+      ` · Refused ${t.refused} · Closed ${t.closed} · Timeouts ${t.timeouts ?? 0}` +
+      ` · Errors ${t.errors ?? 0} · Reloads ${t.reloads ?? 0}`;
   };
 
   if (!state.box?.isConnected) {
