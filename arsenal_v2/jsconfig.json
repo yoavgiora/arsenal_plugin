@@ -1,0 +1,5 @@
+{
+  "compilerOptions": { "target": "es2022" },
+  "include": ["*.js"],
+  "exclude": ["config.example.js"]
+}
