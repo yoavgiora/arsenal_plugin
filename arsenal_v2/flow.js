@@ -12,7 +12,7 @@
 // The mechanics live elsewhere:
 //   page_steps.js  the steps run inside the ticket page: requests and banner
 //   tab.js         where the tab is, waiting on its pages, running page steps
-//   background.js  prompts, rings, the win notice, email, keep-awake, storage
+//   background.js  prompts, rings, the win notice, email, the call, keep-awake, storage
 // The words used here (session, run, check, pause, rest, failed check, return, ...) are
 // defined in docs/TICKET_EXTENSION.md.
 
@@ -43,7 +43,7 @@ async function toolbarClicked(tabId) {
   if (page && hostOf(page.url) === WAITING_ROOM_HOST) {
     // You are in the waiting room, before or after your click on "Join
     // waiting Room". Nothing may be shown in that page (R7), so the game,
-    // ticket count, and email are asked in a window of the extension; its OK
+    // ticket count, email, and phone are asked in a window of the extension; its OK
     // calls startFromWaitingRoom.
     await openStartWindow(tabId, page);
     return;
@@ -57,18 +57,21 @@ async function toolbarClicked(tabId) {
   if (!ticketCount) return;
   const email = await askEmail(tabId, page);             // prompt: the email address
   if (!email) return;
+  const answer = await askPhone(tabId, page);            // prompt: the number to call, or blank
+  if (!answer) return;
+  checkCallSetUp(answer.phone);
 
   // The game is read from the page's address now and kept for the whole
   // session, so a return always goes back to this game. The session runs on
   // after this click's event has been handled.
-  void runSessionToTheEnd(newSession(tabId, page, ticketCount, email));
+  void runSessionToTheEnd(newSession(tabId, page, ticketCount, email, answer.phone));
 }
 
 // The start window's OK, for a tab in the waiting room: a session that begins
 // with the return, waiting for your click, and starts its first run when the
 // return brings the game's ticket page (2026-12-16). Throws, with the reason
 // the window shows, when the session cannot start.
-async function startFromWaitingRoom(tabId, { eventId, ticketCount, email }) {
+async function startFromWaitingRoom(tabId, { eventId, ticketCount, email, phone }) {
   if (sessions.has(tabId)) {
     throw new Error("A session is already active in this tab.");
   }
@@ -76,7 +79,7 @@ async function startFromWaitingRoom(tabId, { eventId, ticketCount, email }) {
   if (!page || hostOf(page.url) !== WAITING_ROOM_HOST) {
     throw new Error("The tab is no longer in the waiting room. Open the game's ticket page and click the icon there.");
   }
-  const session = newSession(tabId, page, ticketCount, email, eventId);
+  const session = newSession(tabId, page, ticketCount, email, phone, eventId);
   session.startsInWaitingRoom = true;
   session.tab.runDocumentId = null;                    // no run yet
   session.tab.loads.push({ url: page.url, documentId: page.documentId }); // the waiting room page is the return's first page
@@ -535,8 +538,9 @@ function howTabCameBack(session, outcome) {
 
 // Tickets are in the basket. The session ends here, before anything else, so
 // that a slow email or a closed tab cannot turn the win into a lost session.
-// Then: green banner, win ring, desktop notice, the one email of the session,
-// and the basket page.
+// Then: green banner, win ring, desktop notice, the one email of the session
+// and, when you gave a number, the one call, and the basket page. The email
+// and the call say the same message, with the seats read from the basket page.
 async function tellYouTicketsAreInBasket(session) {
   await forgetSession(session);                       // no "session lost" from here on
   console.log(`Arsenal extension: the session in tab ${session.tabId} ended: tickets in the basket`);
@@ -544,18 +548,32 @@ async function tellYouTicketsAreInBasket(session) {
   const held = minutes === null ? "" : ` They are held for ${minutes} minutes.`;
   const tickets = session.ticketCount === 1 ? "1 ticket is" : `${session.ticketCount} tickets are`;
   const summary = `${tickets} in the basket.${held}`;
+  const readAt = Date.now();
+  const basket = await inPage(session, "readBasketSeats", session.eventId).catch((error) => ({
+    error: error?.message ?? String(error),
+  }));
+  console.log(`Arsenal extension: the basket page was read in ${Date.now() - readAt} ms.`);
+  const message = winMessage(session, minutes, basket);
 
   await showWinOnBanner(session, summary);
-  const ring = playRing("win");                       // not waited for: the notice and email go at once
+  const ring = playRing("win");                       // not waited for: the notice, email and call go at once
   notify("Arsenal tickets in the basket", summary);
-  const mail = await sendEmail(
-    session.email,
-    `Arsenal tickets in basket: ${session.run.user}`,
-    `${session.run.game}: ${summary}\n\nCheck out now: ${BASKET_PAGE}\n\n` + sessionSummary(session),
-  );
+  const [mail, call] = await Promise.all([
+    sendEmail(
+      session.email,
+      `Arsenal tickets in basket: ${session.run.user}`,
+      `${message}\n\nCheck out now: ${BASKET_PAGE}`,
+    ),
+    session.phone ? placeCall(session.phone, message) : { ok: true },
+  ]);
   let shown = summary;
   if (!mail.ok) {
-    shown = `${summary} The email could not be sent: ${mail.error}`;
+    shown = `${shown} The email could not be sent: ${mail.error}`;
+  }
+  if (!call.ok) {
+    shown = `${shown} The call could not be placed: ${call.error}`;
+  }
+  if (shown !== summary) {
     await showWinOnBanner(session, shown);
   }
   const rang = await ring;
@@ -609,11 +627,13 @@ async function endWithoutTickets(session, error) {
 
 // A session holds the prompts' answers, the game, and the monitor's totals.
 // The game is the ticket page's, or the one you entered in the start window.
-function newSession(tabId, page, ticketCount, email, eventId = eventIdOf(page.url)) {
+// `phone` is null when you gave no number to call.
+function newSession(tabId, page, ticketCount, email, phone, eventId = eventIdOf(page.url)) {
   return {
     tabId,
     ticketCount,
     email,
+    phone,
     eventId,
     totals: newTotals(Date.now()),
     // The active run: its page, its failed checks, the basket count at its
@@ -676,22 +696,20 @@ async function showWinOnBanner(session, message, note) {
   }
 }
 
-// The closing lines of the email: who, how long the session ran, how often it
-// came back from the waiting room, and, since the last entry, how many
-// searches were sent and how each kind failed, and the reloads.
-function sessionSummary(session) {
-  const totals = session.totals;
-  const seconds = Math.floor((Date.now() - totals.startedAt) / 1000);
+// What the email and the call say when tickets are in the basket: how long
+// the basket holds them, the signed-in user, the tickets and the game, and
+// each seat's block, row, seat, price class and price, then the total. A
+// value that could not be read is said to be missing, never left out.
+function winMessage(session, minutes, basket) {
+  const held = minutes === null ? "The basket timer could not be read." : `They are held for ${minutes} minutes.`;
+  const seats = basket.error
+    ? `The seats could not be read: ${basket.error}`
+    : basket.seats
+        .map((seat) => `Block ${seat.block}, row ${seat.row}, seat ${seat.seat}, ${seat.priceClass}, ${seat.price}.`)
+        .join(" ") + (basket.total ? ` Total ${basket.total}.` : "");
   return (
-    `Signed-in user: ${session.run.user}\n` +
-    `Time active: ${Math.floor(seconds / 60)} min ${seconds % 60} s\n` +
-    `Re-entries: ${totals.reentries}\n` +
-    `Since the last entry:\n` +
-    `Attempts: ${totals.checks}\n` +
-    `Refused: ${totals.refused}\n` +
-    `Exchange closed: ${totals.closed}\n` +
-    `Timeouts: ${totals.timeouts}\n` +
-    `Other errors: ${totals.errors}\n` +
-    `Reloads: ${totals.reloads}`
+    `Arsenal tickets in basket. ${held} The user is: ${session.run.user}. ` +
+    `We got: ${session.ticketCount} ${session.ticketCount === 1 ? "ticket" : "tickets"}, for ${session.run.game}. ` +
+    seats
   );
 }

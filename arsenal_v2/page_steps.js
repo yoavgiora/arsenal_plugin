@@ -31,6 +31,7 @@
     sendSearchLockAndBasketRequests,
     sendBasketCountRequest,
     sendBasketTimerRequest,
+    readBasketSeats,
     showBanner,
     openBasketPage,
   };
@@ -377,6 +378,68 @@
     const answer = await siteRequest("POST", "/Checkout/BasketTimer/RedesignSummaryTimer");
     const seconds = answer.json?.SecondsRemaining;
     return typeof seconds === "number" ? Math.floor(seconds / 60) : null;
+  }
+
+  // The game's seats in the basket, read from the basket page, which the page
+  // fetches without leaving the ticket page (2026-12-18). Each seat as the
+  // basket page shows it: { block, row, seat, priceClass, price }, with the
+  // block as "43 Club Level"; and the basket's total. A failure in transit is
+  // sent again with a growing wait and then thrown, as is a page that lists no
+  // seat for this game: the win's email and call then say the seats could
+  // not be read, rather than leave them out.
+  async function readBasketSeats(eventId) {
+    let lastFailure = "";
+    for (let attempt = 0; attempt <= TRANSIENT_RETRIES; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500 * 2 ** attempt));
+      }
+      let response;
+      let text;
+      try {
+        response = await fetch(BASKET_PAGE);
+        text = await response.text();
+      } catch (error) {
+        lastFailure = String(error);
+        continue;
+      }
+      if (response.status >= 500) {
+        lastFailure = `status ${response.status}`;
+        continue;
+      }
+      if (!response.ok || !new URL(response.url).pathname.startsWith(BASKET_PAGE)) {
+        throw stopRun(`The basket page answered status ${response.status} at ${response.url}.`);
+      }
+      return basketSeatsIn(new DOMParser().parseFromString(text, "text/html"), eventId);
+    }
+    throw stopRun(`The basket page could not be reached after ${TRANSIENT_RETRIES + 1} tries: ${lastFailure}.`);
+  }
+
+  // The basket page's ticket cards for one game. Each card names its game in
+  // a link to the game's page, and each value in an element marked by the
+  // site's own data-testid.
+  function basketSeatsIn(page, eventId) {
+    const text = (element) => element?.textContent?.trim().replace(/\s+/g, " ") || "";
+    const seats = [];
+    for (const card of page.querySelectorAll(".basket-event[basket-event-item-ref]")) {
+      const game = card.querySelector("a.basket-event__title")?.getAttribute("href") ?? "";
+      if (!new RegExp(`/EDP/Event/Index/${eventId}(\\D|$)`).test(game)) {
+        continue;
+      }
+      const value = (testId) =>
+        text(card.querySelector(`[data-testid="${testId}"] .checkout-event-seat-details__value`));
+      const item = card.getAttribute("basket-event-item-ref");
+      seats.push({
+        block: value("seat-detail-block") || value("seat-detail-area"),
+        row: value("seat-detail-row"),
+        seat: value("seat-detail-seat-number"),
+        priceClass: text(card.querySelector('[data-testid="seat-price-class"] dd')),
+        price: text(page.getElementById(`basket-item-price-${item}`)),
+      });
+    }
+    if (seats.length === 0) {
+      throw stopRun(`The basket page lists no seat for game ${eventId}.`);
+    }
+    return { seats, total: text(page.getElementById("events-total-with-discount")) };
   }
 
   // --------------------------------------------------------- site requests

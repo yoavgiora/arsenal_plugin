@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Arsenal Ticket Basket v2",
   "version": "2.0",
-  "description": "Waits for tickets on the Arsenal ticket page, adds one or two to the basket, and emails you.",
+  "description": "Waits for tickets on the Arsenal ticket page, adds one or two to the basket, and emails and calls you.",
   "permissions": [
     "activeTab",
     "scripting",
@@ -13,6 +13,7 @@
   ],
   "host_permissions": [
     "https://script.google.com/*",
+    "https://api.twilio.com/*",
     "https://www.eticketing.co.uk/*",
     "https://hd-queue.eticketing.co.uk/*"
   ],

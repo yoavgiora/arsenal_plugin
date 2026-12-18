@@ -1,9 +1,10 @@
 // The service worker's plumbing: the toolbar icon, the prompts, the rings,
-// the desktop notice of a win, the email request, keep-awake, and storage.
-// The story of a session is in flow.js; following the tab is in tab.js.
+// the desktop notice of a win, the email request, the phone call, keep-awake,
+// and storage. The story of a session is in flow.js; following the tab is in
+// tab.js.
 //
-// APPS_SCRIPT_URL, SHARED_SECRET, and DEFAULT_EMAIL come from config.js, which
-// git ignores. A missing config.js stops the service worker from loading, by
+// APPS_SCRIPT_URL, SHARED_SECRET, DEFAULT_EMAIL, the TWILIO_ settings, and
+// DEFAULT_PHONE come from config.js, which git ignores. A missing config.js stops the service worker from loading, by
 // design.
 importScripts("config.js", "waiting_room_monitor.js", "waiting_room_clicker.js", "tab.js", "flow.js");
 
@@ -13,6 +14,16 @@ const EMAIL_ATTEMPTS = 3;
 // failure in transit: under the 30 seconds after which Chrome stops a service
 // worker waiting on a fetch.
 const EMAIL_TIMEOUT_MS = 25 * 1000;
+// The same two for the call request to Twilio.
+const CALL_ATTEMPTS = 3;
+const CALL_TIMEOUT_MS = 25 * 1000;
+// What the call plays while the Twilio account is a trial, which refuses
+// words sent with the call and any address outside Twilio: the sample
+// recording of Twilio's own "play audio" test (2026-12-18, your decision).
+// The seats are in the email.
+const TRIAL_CALL_URL = "https://webhooks.twilio.com/v1/Voice/Template/voice_play_audio";
+// A phone number as Twilio takes it: a plus, the country code, the number.
+const PHONE_PATTERN = /^\+[1-9]\d{7,14}$/;
 // A running session is noted in Chrome's session storage under this name plus
 // the tab's number, so that a service worker that starts again in the same
 // browser session finds it and says the session was lost. Session storage is
@@ -191,6 +202,38 @@ async function askEmail(tabId, page) {
   return emailInjection?.result || null;
 }
 
+// The third prompt: the number called when tickets are in the basket.
+// { phone } with null for a blank answer, which means no call; null when
+// cancelled or invalid.
+async function askPhone(tabId, page) {
+  const [phoneInjection] = await injectIntoTicketSite(tabId, page, {
+    args: [DEFAULT_PHONE, PHONE_PATTERN.source],
+    func: (defaultPhone, pattern) => {
+      const input = window.prompt("Call this number when tickets are in the basket (blank for no call):", defaultPhone);
+      if (input === null) {
+        return null;
+      }
+      const value = input.replace(/[\s()-]/g, "");
+      if (value === "") {
+        return { phone: null };
+      }
+      if (!new RegExp(pattern).test(value)) {
+        window.alert("Arsenal extension: please enter the number with its country code, as +447700900123.");
+        return null;
+      }
+      return { phone: value };
+    },
+  });
+  return phoneInjection?.result ?? null;
+}
+
+// Refuses a number to call when config.js has no Twilio account to call from.
+function checkCallSetUp(phone) {
+  if (phone && !(TWILIO_ACCOUNT_SID && TWILIO_API_KEY_SID && TWILIO_API_KEY_SECRET && TWILIO_FROM_NUMBER)) {
+    throw new Error("A number to call was given, but config.js has no Twilio account. Fill in the TWILIO_ settings, or leave the number blank.");
+  }
+}
+
 // ------------------------------------------------------- the start window
 
 // Opens the start window for a tab in the waiting room. The game number is
@@ -205,18 +248,18 @@ async function openStartWindow(tabId, page) {
   } catch (error) {
     game = "";
   }
-  const query = new URLSearchParams({ tab: String(tabId), game, email: DEFAULT_EMAIL });
+  const query = new URLSearchParams({ tab: String(tabId), game, email: DEFAULT_EMAIL, phone: DEFAULT_PHONE });
   await chrome.windows.create({
     url: chrome.runtime.getURL(`${START_WINDOW_PAGE}?${query}`),
     type: "popup",
     width: 440,
-    height: 400,
+    height: 470,
     focused: true,
   });
 }
 
 // The start window checks its form; the service worker checks it again.
-function checkedStartForm({ eventId, ticketCount, email }) {
+function checkedStartForm({ eventId, ticketCount, email, phone }) {
   if (!Number.isInteger(eventId) || eventId <= 0) {
     throw new Error("The game number must be a whole number above 0.");
   }
@@ -226,7 +269,11 @@ function checkedStartForm({ eventId, ticketCount, email }) {
   if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("The email address is not valid.");
   }
-  return { eventId, ticketCount, email };
+  if (phone !== null && (typeof phone !== "string" || !PHONE_PATTERN.test(phone))) {
+    throw new Error("The phone number is not valid.");
+  }
+  checkCallSetUp(phone);
+  return { eventId, ticketCount, email, phone };
 }
 
 // ------------------------------------------------------- the toolbar icon
@@ -345,6 +392,70 @@ async function sendEmail(email, subject, body) {
 
   console.error("Arsenal extension: the email request failed", lastError);
   return { ok: false, error: lastError };
+}
+
+// ------------------------------------------------------------ phone call
+
+// Asks Twilio to call the number. While the account is a trial the call
+// plays TRIAL_CALL_URL and `message` goes unused; the commented lines below
+// make it say the message three times once the account is paid. A failure in transit
+// or a 5xx or 429 answer is sent again with a growing wait; any other refusal
+// is final. Twilio's 201 means the call is placed, not that you answered. The
+// caller always gets the outcome and shows a failure on the ticket page.
+async function placeCall(phone, message) {
+  const address = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(TWILIO_ACCOUNT_SID)}/Calls.json`;
+  // Uncomment when the Twilio account is paid, and send `Twiml: twiml` below
+  // in place of `Url: TRIAL_CALL_URL`.
+  // const spoken = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  // const twiml = `<Response><Say loop="3">${spoken}</Say></Response>`;
+  let lastError = "";
+
+  for (let attempt = 0; attempt < CALL_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
+    }
+
+    try {
+      const response = await fetch(address, {
+        method: "POST",
+        headers: { Authorization: `Basic ${btoa(`${TWILIO_API_KEY_SID}:${TWILIO_API_KEY_SECRET}`)}` },
+        body: new URLSearchParams({
+          To: phone,
+          From: TWILIO_FROM_NUMBER,
+          Url: TRIAL_CALL_URL,                        // paid account: Twiml: twiml,
+        }),
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      });
+      const responseText = await response.text();
+      if (response.ok) {
+        console.log(`Arsenal extension: Twilio placed the call to ${phone}.`);
+        return { ok: true };
+      }
+
+      lastError = `Twilio answered status ${response.status}: ${twilioReason(responseText)}`;
+      if (response.status < 500 && response.status !== 429) {
+        break;
+      }
+    } catch (error) {
+      lastError = String(error);
+    }
+  }
+
+  console.error("Arsenal extension: the call request failed", lastError);
+  return { ok: false, error: lastError };
+}
+
+// Twilio's message in a refusal, or the start of the answer when it has none.
+function twilioReason(responseText) {
+  try {
+    const message = JSON.parse(responseText)?.message;
+    if (message) {
+      return String(message);
+    }
+  } catch (error) {
+    // Not Twilio's JSON: the raw text below.
+  }
+  return responseText.slice(0, 200);
 }
 
 // The reason the email web app gave for not sending, or null when it sent.

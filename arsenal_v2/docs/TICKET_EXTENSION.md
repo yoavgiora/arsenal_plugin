@@ -30,9 +30,10 @@ searches on.
 - **Run**: everything the extension does in one load of the ticket
   page, from one start until it stops or the tab leaves the page. A
   click of the toolbar icon starts a run.
-- **Prompts**: the two browser dialogs that open at the start of a
+- **Prompts**: the three browser dialogs that open at the start of a
   run. The first asks how many tickets, 1 or 2. The second asks which
-  address receives the email.
+  address receives the email. The third, since 2026-12-18, asks which
+  number the win call rings; a blank answer means no call.
 - **Pair**: two tickets in seats next to each other. A pair is what
   you want today.
 - **Regular sale**: tickets the club sells directly. The extension
@@ -204,6 +205,20 @@ searches on.
   `email_web_app/Code.gs`.
 - **Shared secret**: a fixed string that the extension sends with
   every request to the email web app.
+- **Win call**: a phone call that Twilio places, when tickets are in
+  the basket, to the number from the prompts or the start window. When
+  you answer, a voice says the win message three times (2026-12-18).
+  A Twilio trial account refuses words sent with the call and plays
+  no address outside Twilio, so until the account is paid the call
+  plays the sample recording of Twilio's own "play audio" test, and the seats are in the email alone. The lines that send the
+  win message are kept in `background.js`, commented, to be restored
+  then.
+- **Win message**: what the email and the win call both say when
+  tickets are in the basket: how long the basket holds them, the
+  signed-in user, the ticket count and the game, and each seat's
+  block with its level, row, seat, price class and price, then the
+  total (2026-12-18). The seats are read from the basket page. A value
+  that could not be read is said to be missing, never left out.
 - **Quantity control**: the plus and minus buttons on the ticket page
   that set how many tickets the page itself searches for.
 - **Live session**: a working session in which you sign in to the
@@ -340,8 +355,8 @@ was answered on 2026-12-16 and P11 on 2026-12-15.
 
 ## Data sources and calls
 
-The extension calls two external services: the ticketing site and the
-email web app. It sends nothing to the waiting room: there it reads
+The extension calls three external services: the ticketing site, the
+email web app, and, since 2026-12-18, Twilio. It sends nothing to the waiting room: there it reads
 only the tab's address, from Chrome's record of the pages the tab
 loads. The keep-awake is a call to Chrome itself and reaches no
 service.
@@ -373,19 +388,30 @@ from the answer. Google lets a personal account send about 100 emails
 a day this way. When the email request fails, the banner says so, and
 the basket is unaffected.
 
+You hold the key to Twilio as well: the account SID, a restricted API
+key that may only create calls, and the Twilio number the call comes
+from, in `config.js`. The key can be revoked without touching the
+account's own auth token. The service
+worker sends Twilio's own API one request to place the win call, with
+what the voice says inside the request, so nothing is hosted for it.
+Twilio charges for each call and for the number. Twilio's answer says
+the call is placed, not that you picked up. When the call request
+fails, the banner says so, and the basket is unaffected.
+
 | Source | New or existing | Paid or free | Key | Effect on the plan |
 |---|---|---|---|---|
 | Ticketing site, searches | Existing since 2026-03-26 through the page; sent by the extension since 2026-12-13 | Free | Your sign-in | One search for each check, about 4.5 a minute against an allowance of about 5 |
 | Ticketing site, lock, basket, and basket count | Sent by the extension since 2026-12-13 | Free | Your sign-in | A fixed handful for each run |
 | Email web app on `script.google.com` | New on 2026-12-13, replacing one in use since 2026-03-26 | Free, about 100 emails a day | Shared secret in `config.js` | One request for each session that ends with tickets in the basket; none otherwise |
+| Twilio calls on `api.twilio.com` | New on 2026-12-18 | Paid: each call, and the number | Account SID and restricted API key in `config.js` | One request for each session that ends with tickets in the basket and has a number to call; none otherwise |
 | Waiting room on `hd-queue.eticketing.co.uk` | Visited by the tab whenever an entry ends; followed by the extension since 2026-12-15 | Free | A site permission, since 2026-12-16, used only to show the waiting room monitor | None: the extension sends it no request; it reads the tab's address and, for the monitor, the page's text |
 
 | Part of a run | Calls | Grows with |
 |---|---|---|
 | Start | 1 basket count | Nothing, fixed |
 | Search loop | 1 search for each check; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
-| Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer | The number of areas someone else took first |
-| End with tickets | 1 email request, sent again up to twice when it fails in transit | Nothing, fixed |
+| Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer, 1 load of the basket page in the background | The number of areas someone else took first |
+| End with tickets | 1 email request and, with a number, 1 call request, each sent again up to twice when it fails in transit | Nothing, fixed |
 | Reload and restart | 1 reload of the ticket page, then a resume | The runs that reach their third failed check; no limit |
 | Return | 1 load of the ticket page each time the site shows its home page, at most 3 in a row; the waiting room and the sign-in callback are loaded by the site | The number of bumps |
 | Resume | 1 basket count, then the search loop | The number of reloads and returns |
@@ -410,8 +436,8 @@ carries your sign-in and comes from the page you opened. Read
 A run goes through these stages. Each stage starts when the ticketing
 site answers the one before it.
 
-1. **Prompts.** The service worker asks for the ticket count and the
-   email address in the active tab. A cancelled or invalid answer ends
+1. **Prompts.** The service worker asks for the ticket count, the
+   email address, and the number to call in the active tab. A cancelled or invalid answer ends
    the run before anything is sent. The event number is read from the
    ticket page's address at this click and kept for the whole session.
    When you click the icon in the waiting room, the start window asks
@@ -441,9 +467,12 @@ site answers the one before it.
    basket count and compare it with the count read at the start of the
    run.
 7. **Tell you.** The session ends first, so that nothing later can
-   report it lost or stopped. The banner turns green, the service
-   worker plays the win ring, raises a desktop notice, and sends the
-   email, and then the page moves itself to the basket page.
+   report it lost or stopped. The page fetches the basket page in the
+   background, without leaving the ticket page, for the seats of the
+   win message. The banner turns green, the service worker plays the
+   win ring, raises a desktop notice, and sends the email and, with a
+   number, has Twilio place the win call, both at once; then the page
+   moves itself to the basket page.
 
 The search of stage 2 and stages 4 to 6 are a single call into the
 page: from the search answer to the basket count nothing goes back to
@@ -496,14 +525,15 @@ loading an address in the tab:
 | Add to basket (`sendBasketRequest`) | `PUT EDP/BestAvailable/ResaleSeats`: put the held seats in the basket at this price class |
 | Basket count (`sendBasketCountRequest`) | `POST Checkout/Basket/ItemsCount`: how many items the basket holds |
 | Release a lock (`sendReleaseLocksRequest`) | `DELETE EDP/BestAvailable/PurgeLocks`: give back the seats held for you, after a partial lock or a refused basket request |
-| Basket timer (`sendBasketTimerRequest`) | `POST Checkout/BasketTimer/RedesignSummaryTimer`: how long the basket holds the tickets, for the email |
+| Basket timer (`sendBasketTimerRequest`) | `POST Checkout/BasketTimer/RedesignSummaryTimer`: how long the basket holds the tickets, for the win message |
+| Basket seats (`readBasketSeats`) | `GET Checkout/Basket`, the basket page, fetched in the background by the ticket page and read for the win message; sent again up to 3 times when it fails in transit |
 | Open the ticket page (`navigateToTicketPage`) | `https://www.eticketing.co.uk/arsenal/EDP/Event/Index/` and the session's event number, loaded in the tab: the address the home page's **Find Tickets** link points to. The site completes its own sign-in callback on the way |
 | Reload and restart (`reloadTicketPage`) | The ticket page, reloaded by Chrome, at the third failed check of a run |
 | Open the basket page (`openBasketPage`) | `https://www.eticketing.co.uk/arsenal/Checkout/Basket`, loaded by the page itself once tickets are in the basket and the email is sent; by Chrome when the page is gone |
 
 Because the event number comes from the page you started on, a return
 always goes back to that game, not to whichever game the home page
-lists first. Your clicks are the toolbar icon and the two prompts at
+lists first. Your clicks are the toolbar icon and the three prompts at
 the start, or the toolbar icon and the start window's OK in the
 waiting room, Stop on the banner, and a captcha. The extension's own
 clicks are in the waiting room alone: the waiting room clicker clicks
@@ -711,12 +741,17 @@ The design rests on these decisions:
   ring when the tab has left the ticket page.
 - **One email, for tickets in the basket only** (your decision of
   the evening of 2026-12-13, replacing the three emails for start,
-  basket, and end asked for earlier that day). The email names the
-  signed-in user, read from the page's account menu as the first name
-  and the membership number, and closes with the session's time
-  active and re-entries, and, since the last entry, the attempts,
-  refusals, closed exchange answers, timeouts, other errors, and
-  reloads.
+  basket, and end asked for earlier that day). Since 2026-12-18, your
+  decision, the email is the win message and the checkout link; the
+  session's statistics, the time active, re-entries, attempts,
+  refusals, closed exchange answers, timeouts, other errors and
+  reloads, are no longer in it.
+- **A win call as well as the email** (2026-12-18, your decision).
+  Twilio rings the number given at the start, from the service worker
+  directly, with the Twilio key in `config.js`. The number is asked in
+  the start window and in a third prompt; it is optional, and a blank
+  number means no call. A number given while `config.js` has no Twilio
+  key refuses the start.
   A session
   that ends without tickets sends nothing: the ended ring and the red
   banner tell you.
@@ -792,8 +827,9 @@ The design rests on these decisions:
   click there, opens the start window: game number, prefilled from the
   waiting room address's `t` parameter (the address the site returns
   you to, such as `.../EDP/Event/Index/3984?position=1`) and empty when
-  it has none; ticket count, 2 by default; and email address, the
-  default from `config.js`. Cancel starts nothing. OK starts the
+  it has none; ticket count, 2 by default; email address, the
+  default from `config.js`; and the number to call, the default from
+  `config.js`, blank for no call. Cancel starts nothing. OK starts the
   session in the return: the **CLICK** badge and the waiting room
   monitor show, without a ring, since you are at the screen. The first run
   starts on the game's ticket page, with the banner "Started from the
@@ -829,8 +865,8 @@ The design rests on these decisions:
   check of the run (2026-12-17; until then a step had 2 minutes and
   its give-up ended the session with a loud stop). Stop does not cut a
   check short: a check that has locked seats runs on to the basket.
-  The email request gives up after 25 seconds and counts as a failure
-  in transit, because Chrome stops a service worker that waits more
+  The email request and the call request give up after 25 seconds and
+  count as a failure in transit, because Chrome stops a service worker that waits more
   than 30 seconds for a fetch.
 - **The service worker stays awake while a session runs** (2026-12-16).
   Chrome stops a service worker after 30 seconds without an event or a
@@ -894,6 +930,7 @@ flowchart LR
   end
 
   SEARCH -->|tickets| LOCK[Lock seats]:::page --> ADD[Add to basket]:::page --> CONFIRM[Confirm basket]:::page --> TELL[Tell you]:::worker --> APP[Email web app]:::ext
+  TELL --> TWILIO[Twilio]:::ext
 
   SEARCH -.->|1st, 2nd failed check| REST[Rest]:::worker
   REST -.->|again| SEARCH
@@ -916,7 +953,7 @@ flowchart LR
   SEARCH -.->|toggle off| STOP[Loud stop]:::worker
 
   click ICON callback "You click the extension's icon on the ticket page; this starts a session and its first run"
-  click ASK callback "The service worker asks for the ticket count, 1 or 2, and the email address, and keeps both for the session"
+  click ASK callback "The service worker asks for the ticket count, 1 or 2, the email address, and the number to call, and keeps them for the session"
   click SEARCH callback "One check: a search of the ticket exchange for the wanted quantity; when it lists tickets, the lock, basket, and count follow in the same call into the page"
   click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer"
   click REST callback "After the first and the second failed check of a run, of any kind: 60 seconds from the answer or the give-up"
@@ -929,8 +966,9 @@ flowchart LR
   click LOCK callback "Asks the site to hold seats in the first listed area, in the same call as the search; this is what takes them from other supporters"
   click ADD callback "Asks the site to put the locked seats in the basket at the adult price, in the same call"
   click CONFIRM callback "Reads the basket count, in the same call, and compares it with the count at the start of the run"
-  click TELL callback "The session ends; green banner, win ring, desktop notice, email, and the basket page opens"
+  click TELL callback "The session ends; green banner, win ring, desktop notice, email, win call, and the basket page opens"
   click APP callback "A Google Apps Script deployment in your Google account that emails the address from the prompts"
+  click TWILIO callback "Twilio, which rings the number from the prompts or the start window when you gave one"
   click STOP callback "Red banner with the reason and the ended ring; also when a lock or basket request fails"
 
   classDef edge fill:#e2e8f0,stroke:#475569,color:#111;
@@ -1028,7 +1066,7 @@ it. The extension never touches the page's own requests, so this
 belongs to the test, not to the design.
 
 Not yet tested: the email for tickets in the basket sent by the
-service worker itself, a pair (P9), the failure rule of 2026-12-17, a lapsed
+service worker itself, the win call, a pair (P9), the failure rule of 2026-12-17, a lapsed
 sign-in, whether the lock counts against the allowance, a start
 from the waiting room, and the waiting room clicker. The return has run in Chrome only up to the
 sign-out step, and the resume not at all.
@@ -1041,7 +1079,8 @@ sign-out step, and the resume not at all.
 2. **Press Stop during a session,** to check the Stop button of the
    restructured page steps.
 3. **Run the loaded extension once on a game with tickets listed,**
-   to test the email for tickets in the basket.
+   to test the email and the win call for tickets in the basket. A
+   call can be tried alone first, at the cost of one call.
 4. **Learn whether the lock counts against the allowance.** At the
    13-second pace little of the allowance is spare, and a refused lock
    ends the run today.
@@ -1076,14 +1115,14 @@ Live sessions follow these rules:
 |---|---|---|
 | `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications` (for the desktop notice of a win), `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor and, since 2026-12-16, the waiting room clicker. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
 | `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the failure rule, the return, the bot check wait, and the endings. Read this file first |
-| `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page, the banner with its Stop button, and the time limit of a step |
+| `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page and the background read of it, the banner with its Stop button, and the time limit of a step |
 | `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page of the ticketing site goes through, the waiting room's own gate for the monitor and the clicker, the start of each, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
-| `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, opening the start window and checking its answer again, the desktop notice of a win, the rings, the email request, the keep-awake, the note of a running session in storage, and the report of a lost session |
+| `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, opening the start window and checking its answer again, the desktop notice of a win, the rings, the email request, the call request, the keep-awake, the note of a running session in storage, and the report of a lost session |
 | `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the two rings |
 | `waiting_room_monitor.js` | Waiting room | The display-only waiting room monitor, one of the two functions the extension runs in the waiting room |
 | `waiting_room_clicker.js` | Waiting room | The waiting room clicker, the other function the extension runs in the waiting room: it clicks **Join waiting Room** and **Yes, I'm here** and reports each click to the service worker |
-| `start.html`, `start.js` | Start window | The window that asks for the game, the ticket count, and the email address when you start in the waiting room, and checks them |
-| `config.js` | Service worker | The email web app's address, the shared secret, and the default address of the email prompt. Git ignores this file |
+| `start.html`, `start.js` | Start window | The window that asks for the game, the ticket count, the email address, and the number to call when you start in the waiting room, and checks them |
+| `config.js` | Service worker | The email web app's address, the shared secret, the default address of the email prompt, the Twilio key and number, and the default number to call. Git ignores this file |
 | `config.example.js` | Service worker | The shape of `config.js`, without values |
 | `football_v2.png` | Toolbar icon | The icon image, also shown on the desktop notice |
 | `email_web_app/Code.gs` | Email web app | The code deployed in Google Apps Script |
@@ -1105,8 +1144,11 @@ start window.
 |---|---|---|---|
 | How many tickets | `2` | `1` or `2` | An alert, and the run ends |
 | Email address | The default address set in `config.js` | Any text containing `@` | An alert, and the run ends |
+| Number to call | The default number set in `config.js`, often blank | Blank for no call, or `+` and 8 to 15 digits; spaces, dashes and brackets are dropped | An alert, and the run ends |
 
-Cancelling either prompt ends the run without an alert.
+Cancelling any prompt ends the run without an alert. A number given
+while `config.js` has no Twilio key ends the start with the reason on
+the page.
 
 The start window, in the waiting room:
 
@@ -1115,6 +1157,7 @@ The start window, in the waiting room:
 | Game number | The event number in the waiting room address's `t` parameter; empty when there is none | A whole number above 0 | The window says what to fix and stays open |
 | Tickets | `2` | `1` or `2` | The same |
 | Email address | The default address set in `config.js` | An address of the form `name@domain.tld` | The same |
+| Number to call | The default number set in `config.js`, often blank | Blank for no call, or `+` and 8 to 15 digits | The same; a number without a Twilio key in `config.js` is refused by the service worker |
 
 Cancel closes the window and starts nothing. When the service worker
 refuses the start, for example because the tab has left the waiting
@@ -1136,7 +1179,8 @@ names another file.
 | `STUCK_MS` | 60 seconds | The safety net: a return that loads no new page outside the waiting room for this long rings once and names the page in the service worker's log |
 | `KEEP_AWAKE_MS`, in `background.js` | 20 seconds | How often the keep-awake calls Chrome while a session runs |
 | `STEP_LIMIT_MS`, in `tab.js` | 60 seconds | The longest one page step may take before it answers as a timeout, a failed check; the service worker gives up 10 seconds later for a page that cannot answer |
-| `EMAIL_TIMEOUT_MS`, in `background.js` | 25 seconds | How long one email request waits for its answer before it counts as a failure in transit; kept under the 30 seconds after which Chrome stops a service worker waiting on a fetch, so it is the one timeout not set to 60 seconds |
+| `EMAIL_TIMEOUT_MS`, in `background.js` | 25 seconds | How long one email request waits for its answer before it counts as a failure in transit; kept under the 30 seconds after which Chrome stops a service worker waiting on a fetch, so it is, with the call's, the one timeout not set to 60 seconds |
+| `CALL_TIMEOUT_MS`, in `background.js` | 25 seconds | The same for the call request to Twilio |
 | `RINGS`, in `ring.js` | Win: four rising notes, three times, 2.4 seconds. Ended: three falling notes, twice, 2.8 seconds | The notes, pace, and volume of the two rings |
 | `TOOLBAR`, in `background.js` | **ON**, green, while a run searches; **CLICK**, grey, while the tab is in the waiting room | The badge and the line shown when you point at the icon |
 
@@ -1309,8 +1353,9 @@ page's address directly, without clicking anything on the home page.
 | Element | How it is found |
 |---|---|
 | Exchange toggle | The checkbox with id `ResaleTicketsLabel` |
-| Game name, for the email | The heading with class `eventinfo__name` |
-| Signed-in user, for the email | Classes `myaccount__user` and `myaccount__membership` in the account menu |
+| Game name, for the win message | The heading with class `eventinfo__name` |
+| Signed-in user, for the win message | Classes `myaccount__user` and `myaccount__membership` in the account menu |
+| A seat in the basket page, for the win message | A card of class `basket-event` whose title links to the game's page; in it, the values marked `data-testid` `seat-detail-block`, `seat-detail-row`, `seat-detail-seat-number` and `seat-price-class`. The price has id `basket-item-price-` and the card's item number; the total has id `events-total-with-discount` |
 | **Join waiting Room**, for the waiting room clicker | The button with class `botdetect-button` |
 | **Yes, I'm here**, for the waiting room clicker | The button with id `buttonConfirmVisitorPresence` |
 | **Yes, please**, for the waiting room clicker | The button with id `buttonConfirmRedirect` |
@@ -1329,7 +1374,7 @@ app's `/exec` address:
 | `secret` | The shared secret |
 | `to` | The address from the prompts |
 | `subject` | `Arsenal tickets in basket`, followed by the signed-in user |
-| `body` | The game, the tickets and how long the basket holds them, the address of the basket page, the signed-in user, the time active, the re-entries, and, since the last entry, the attempts (searches sent), the refusals, the closed exchange answers, the timeouts, the other errors, and the reloads |
+| `body` | The win message, then the address of the basket page |
 
 A request that fails in transit, gets no answer within 25 seconds, or
 fails with a server error is sent again up to twice with a growing
@@ -1337,6 +1382,24 @@ wait. The web app answers `{"ok": true}`
 when it sent the email and `{"ok": false}` with the reason when it did
 not; a refusal by the web app is final.
 The banner shows a failed email.
+
+### Call request <a id="appendix-call-request"></a>
+
+The service worker sends one `POST` to
+`https://api.twilio.com/2010-04-01/Accounts/<account SID>/Calls.json`,
+signed in with the restricted API key's SID and secret, with a form body:
+
+| Field | Value |
+|---|---|
+| `To` | The number from the prompts or the start window |
+| `From` | The Twilio number set in `config.js` |
+| `Url` | Twilio's "play audio" test, `https://webhooks.twilio.com/v1/Voice/Template/voice_play_audio`, while the account is a trial |
+| `Twiml` | In place of `Url` once the account is paid: `<Response><Say loop="3">` and the win message |
+
+A request that fails in transit, gets no answer within 25 seconds, or
+is answered with a server error or 429 is sent again up to twice with
+a growing wait. Any other refusal, such as a wrong key or a number
+Twilio will not call, is final, and the banner shows Twilio's reason.
 
 ### The earlier design <a id="appendix-earlier-design"></a>
 
