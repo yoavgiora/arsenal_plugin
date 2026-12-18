@@ -76,6 +76,10 @@ searches on.
 - **Presence check**: a prompt, "Still here?", that the waiting room
   shows over a page some time after the page loads. It asks you to
   click **Yes, I'm here** to confirm that you are still waiting.
+- **Turn prompt**: a prompt, "Your turn started at", that the waiting
+  room shows over the queue page when your turn comes. It asks you to
+  click **Yes, please** to confirm that you want to go on to the
+  ticketing site.
 - **Entry**: your admission to the ticketing site through its waiting
   room. It lasts between about 10 and 30 minutes, after which the site
   refuses every search and sends the tab back to the waiting room.
@@ -182,8 +186,8 @@ searches on.
 - **Waiting room clicker**: a script the extension runs in each page
   of the waiting room while a session waits there (2026-12-16). For
   as long as the page is open it clicks **Join waiting Room** on the
-  bot check and **Yes, I'm here** on the presence check whenever the
-  page shows them, and the service worker logs each click.
+  bot check, **Yes, I'm here** on the presence check and **Yes,
+  please** on the turn prompt whenever the page shows them, and the service worker logs each click.
 - **Ring**: a short tune the service worker plays. The win ring, a
   quick rising chime, means tickets are in the basket. The ended ring,
   a slow falling buzz, means the session ended without tickets, or,
@@ -503,7 +507,8 @@ lists first. Your clicks are the toolbar icon and the two prompts at
 the start, or the toolbar icon and the start window's OK in the
 waiting room, Stop on the banner, and a captcha. The extension's own
 clicks are in the waiting room alone: the waiting room clicker clicks
-**Join waiting Room** and **Yes, I'm here** each time one appears.
+**Join waiting Room**, **Yes, I'm here** and **Yes, please** each time
+one appears.
 Every request is
 listed in the [Appendix: requests](#appendix-requests).
 
@@ -604,8 +609,9 @@ The design rests on these decisions:
   control is not needed, because the search carries the ticket count.
 - **The extension answers the waiting room's checks** (2026-12-16,
   your decision). The waiting room clicker clicks **Join waiting
-  Room** on the bot check and **Yes, I'm here** on the presence check.
-  The page shows either button some time after it loads, so the
+  Room** on the bot check and **Yes, I'm here** on the presence check;
+  since 2026-12-18, your decision, it also clicks **Yes, please** on
+  the turn prompt. The page shows each button some time after it loads, so the
   clicker looks again whenever the page changes; it clicks a button
   once while it shows, and again when it shows again after hiding.
   Each click is logged in the service worker's console. It runs in
@@ -1307,6 +1313,7 @@ page's address directly, without clicking anything on the home page.
 | Signed-in user, for the email | Classes `myaccount__user` and `myaccount__membership` in the account menu |
 | **Join waiting Room**, for the waiting room clicker | The button with class `botdetect-button` |
 | **Yes, I'm here**, for the waiting room clicker | The button with id `buttonConfirmVisitorPresence` |
+| **Yes, please**, for the waiting room clicker | The button with id `buttonConfirmRedirect` |
 
 Until 2026-12-13 the page flow also took regular sale seats by
 pressing the page's controls. That path was removed with the regular

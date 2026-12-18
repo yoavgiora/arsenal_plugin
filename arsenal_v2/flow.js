@@ -5,8 +5,8 @@
 // On the ticketing site the extension clicks nothing. Every step there is
 // either one of the site's own requests, sent from the signed-in ticket page
 // (the send...Request steps), or Chrome loading an address in the tab. In the
-// waiting room it clicks two buttons, "Join waiting Room" and "Yes, I'm here"
-// (2026-12-16, your decision). Every other click is yours: the toolbar icon,
+// waiting room it clicks three buttons, "Join waiting Room", "Yes, I'm here"
+// and "Yes, please" (2026-12-16 and 2026-12-18, your decisions). Every other click is yours: the toolbar icon,
 // the two prompts, Stop, and a captcha.
 //
 // The mechanics live elsewhere:
@@ -465,9 +465,10 @@ function timeLeft(since, ms) {
 // The tab is in the site's waiting room, on the bot check (the page with the
 // "Join waiting Room" button) or in the queue. Since 2026-12-16 (your
 // decision, which changed R7 of docs/TICKET_EXTENSION.md) the extension
-// answers Queue-it's two checks that a person is present: on each page of the
-// waiting room the tab loads, the clicker clicks "Join waiting Room" and
-// "Yes, I'm here" whenever the page shows them, and the worker logs each
+// answers Queue-it's checks that a person is present: on each page of the
+// waiting room the tab loads, the clicker clicks "Join waiting Room",
+// "Yes, I'm here" and, since 2026-12-18, "Yes, please" whenever the page
+// shows them, and the worker logs each
 // click. A captcha, or a button the clicker does not know, is still yours.
 // The extension also plays the ended ring once, shows CLICK on its toolbar
 // icon, and shows the display-only monitor at the top of each page of the

@@ -1,10 +1,11 @@
 // The waiting-room clicker: runs in each page of the site's waiting room
 // (hd-queue.eticketing.co.uk), through the gate injectIntoWaitingRoom in
 // tab.js (2026-12-16, your decision). For as long as the page is open it
-// clicks two of Queue-it's buttons as soon as one shows and can be clicked:
+// clicks three of Queue-it's buttons as soon as one shows and can be clicked:
 //   "Join waiting Room"  the bot check, .botdetect-button
 //   "Yes, I'm here"      the presence check, #buttonConfirmVisitorPresence
-// The page shows either button some time after it loads, so the clicker looks
+//   "Yes, please"        the turn prompt, #buttonConfirmRedirect (2026-12-18)
+// The page shows each button some time after it loads, so the clicker looks
 // again whenever the page changes. A button is clicked once while it shows;
 // when it hides or is disabled and later shows again, it is clicked again.
 // Every click is reported to the service worker, which logs it.
@@ -20,6 +21,7 @@ function waitingRoomClicker() {
   const BUTTONS = [
     { name: "Join waiting Room", selector: ".botdetect-button" },
     { name: "Yes, I'm here", selector: "#buttonConfirmVisitorPresence" },
+    { name: "Yes, please", selector: "#buttonConfirmRedirect" },
   ];
   const clickedWhileShowing = new WeakSet();
   const visible = (element) =>
