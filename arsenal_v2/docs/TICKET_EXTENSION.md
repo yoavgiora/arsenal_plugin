@@ -191,8 +191,9 @@ searches on.
   please** on the turn prompt whenever the page shows them, and the service worker logs each click.
 - **Ring**: a short tune the service worker plays. The win ring, a
   quick rising chime, means tickets are in the basket. The ended ring,
-  a slow falling buzz, means the session ended without tickets, or,
-  once, that the tab is in the waiting room. Until 2026-12-16 a
+  a slow falling buzz, means the session ended without tickets, or
+  that a return has not brought the ticket page back 4 minutes after
+  the tab reached the waiting room or got stuck. Until 2026-12-16 a
   third ring, the rejoin ring, a fast high trill, asked for that click.
 - **Loud stop**: what happens when a session ends without tickets:
   the banner turns red and gives the reason, and the ended ring plays.
@@ -350,8 +351,9 @@ was answered on 2026-12-16 and P11 on 2026-12-15.
   with the session's ticket count, email address, and totals, without
   prompts. Every step of the return waits on a page of the tab
   finishing its load, not on a timer. A page the return does not know
-  is passed over, and a tab stuck on one for 60 seconds rings once.
-  Answers P11.
+  is passed over, and a tab stuck on one for 60 seconds asks for the
+  ring, which plays only if the ticket page is not back 4 minutes
+  later. Answers P11.
 
 ## Data sources and calls
 
@@ -553,8 +555,8 @@ step waits for a page of the tab to finish loading, and the service
 worker reads its address and acts:
 
 - **The game's ticket page:** resume.
-- **Any page of the waiting room, the bot check or the queue:** play
-  the ended ring once, show **CLICK** on the toolbar icon, start the
+- **Any page of the waiting room, the bot check or the queue:** ask
+  for the ended ring once, show **CLICK** on the toolbar icon, start the
   waiting room clicker and the monitor on each page of the waiting
   room the tab loads, and wait until the tab leaves the waiting room.
 - **The home page:** open the game's ticket page, up to 3 times in a
@@ -566,11 +568,15 @@ worker reads its address and acts:
   which the site moves on by itself. On the Login page, if the site
   asks for your password, you sign in and that moves it on.
 - **The safety net:** when the tab stays outside the waiting room for
-  60 seconds without loading a new page, the ended ring plays once and
-  the service worker's log names the page, so that you take over. Open the
-  game's ticket page in the tab and the search starts by itself; click
-  the toolbar icon to end the session instead. The return keeps
-  waiting either way.
+  60 seconds without loading a new page, the service worker's log
+  names the page and the return asks for the ended ring, so that you
+  take over. Open the game's ticket page in the tab and the search
+  starts by itself; click the toolbar icon to end the session instead.
+  The return keeps waiting either way.
+- **The ring waits for the re-entry:** a ring the return asks for
+  plays 4 minutes later, and only if the return has not brought the
+  ticket page back by then. The ticket page, Stop, or a closed tab
+  cancel it. A ring already waiting covers a second ask.
 
 Each page and its address are listed in the
 [Appendix: pages of a return](#appendix-return), and the flow recorded
@@ -680,8 +686,8 @@ The design rests on these decisions:
   permission from `manifest.json` switches off the clicker as well.
   The badge and the ring stay.
 - **One sound and a badge in the waiting room** (2026-12-16, your
-  decision). When the tab reaches the waiting room, the ended ring
-  plays once. Until 2026-12-17 a desktop notice also said that the
+  decision). When the tab reaches the waiting room, the return asks
+  for the ended ring once. Until 2026-12-17 a desktop notice also said that the
   extension clicks **Join waiting Room** and **Yes, I'm here** and that
   a captcha is yours, until the tab left the waiting room; you removed
   it that day, and the waiting room monitor shows what the session
@@ -691,6 +697,12 @@ The design rests on these decisions:
   extension took for the queue, so every page of the waiting room now
   counts as one place. Until 2026-12-16 a rejoin ring, a fast high
   trill, played at the bot check and again every minute.
+- **The return's ring only when the re-entry fails** (2026-12-18,
+  your decision). The ended ring the waiting room or the safety net
+  asks for plays 4 minutes later, and only if the ticket page is not
+  back by then. Until 2026-12-18 it played at once, and was most
+  often heard in vain: the clicker and the queue brought the tab back
+  by themselves. A loud stop still rings at once.
 - **The return waits on the tab, not on a timer** (2026-12-15). Each
   step starts when a page of the tab has finished loading. The resumed
   run waits the rest before its first request, because the ticket
@@ -710,8 +722,8 @@ The design rests on these decisions:
   page, which the site moved on to the ticket page by itself a few
   seconds later. A real dead end, such as a captcha, an error page,
   or another game's page, is caught by the safety net: 60 seconds
-  without a new page rings once and names the page in the service
-  worker's log.
+  without a new page names the page in the service worker's log and
+  asks for the ring.
 - **Stop, the toolbar icon, or closing the tab end a session for
   good** (2026-12-15). The Stop button tells the service worker, which
   ends the session at its next step or wait; a check that has locked
@@ -903,8 +915,8 @@ A reader must know what the extension does not guarantee:
 - **A session holds the tab.** Closing the tab ends the session
   silently. Reloading the ticket page yourself leads to a resume.
   Taking the tab to any other page during a run starts the return,
-  which waits there for the ticket page and rings after 60 seconds, so
-  press Stop first.
+  which waits there for the ticket page and rings 4 minutes after the
+  safety net, so press Stop first.
 - **The return knows the pages by address only.** The addresses come
   from the flow recorded on 2026-12-15. The Login page was first seen
   on 2026-12-16; the service worker takes any page of the sign-in
@@ -958,8 +970,8 @@ flowchart LR
   click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer"
   click REST callback "After the first and the second failed check of a run, of any kind: 60 seconds from the answer or the give-up"
   click RELOAD callback "At the third failed check of a run the service worker reloads the tab, with no limit; what the tab loads decides what follows"
-  click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it; any other page is passed over, and 60 seconds without a new page ring once"
-  click BOT callback "Queue-it's check that a person is present: the ended ring plays once, the icon shows CLICK, and the waiting room clicker clicks Join waiting Room; a captcha is yours"
+  click LOADED callback "Each time a page of the tab has loaded, the service worker reads its address and acts on it; any other page is passed over; 60 seconds without a new page asks for the ring, which plays 4 minutes later unless the ticket page is back"
+  click BOT callback "Queue-it's check that a person is present: the ended ring is asked for, to play 4 minutes later unless the ticket page is back, the icon shows CLICK, and the waiting room clicker clicks Join waiting Room; a captcha is yours"
   click ROOM callback "The queue in front of the site; the extension waits until the waiting room sends the tab back"
   click OPEN callback "The site showed its home page: the service worker opens the game's ticket page, at most 3 times in a return"
   click RESUME callback "A new run on the loaded ticket page with the session's ticket count, email, and totals, after the rest; a re-entry after the waiting room zeroes the counts"

@@ -21,7 +21,8 @@ const REST_MS = 60 * 1000;          // the rest: after a failed check, and befor
 const FAILURES_BEFORE_RELOAD = 3;   // failed checks in a run; the last one reloads the page, with no limit on reloads (2026-12-17)
 const SEARCH_TIMEOUT_MS = 60 * 1000; // a search not answered by then is given up: a failed check (2026-12-17)
 const RETURNS_ALLOWED = 3;          // times in a return the home page opens the ticket page; after that it is waited out
-const STUCK_MS = 60 * 1000;         // the safety net: a return with no new page for this long rings once (2026-12-17)
+const STUCK_MS = 60 * 1000;         // the safety net: a return with no new page for this long asks for the ring (2026-12-17)
+const RING_UNLESS_BACK_MS = 4 * 60 * 1000; // a return's ended ring plays only if the ticket page is not back by then (2026-12-18)
 const BASKET_PAGE = `https://${TICKET_HOST}/arsenal/Checkout/Basket`;
 const EXCHANGE_TOGGLE_LABEL = "Include Tickets Posted on Ticket Exchange";
 // Requests that fail in transit are sent again 3 times: TRANSIENT_RETRIES in page_steps.js.
@@ -389,8 +390,13 @@ function whatFailed({ failed, detail, step }, check) {
 // (2026-12-16, your decision, after the sign-in page ended a session in vain).
 //
 // The safety net: when the tab stays STUCK_MS outside the waiting room
-// without loading a new page, the ended ring plays once and the worker logs
-// the page, so that you take over; the return keeps waiting.
+// without loading a new page, the worker logs the page and asks for the
+// ended ring, so that you take over; the return keeps waiting.
+//
+// The ring a return asks for, at the waiting room or from the safety net,
+// waits RING_UNLESS_BACK_MS and plays only if the return has not brought the
+// ticket page back by then: a re-entry most often follows by itself, and the
+// ring is for the return that does not (2026-12-18, your decision).
 //
 // It ends only when the game's ticket page has loaded: it returns that page
 // and how the tab came back, and runSession starts a new run in it. Stop, the
@@ -398,13 +404,23 @@ function whatFailed({ failed, detail, step }, check) {
 // waits.
 async function comeBackToTicketPage(session, outcome) {
   session.stopsRing = true;
+  const stuck = { since: performance.now(), failed: null, told: false };
+  const ring = { timer: null };                      // the ended ring asked for, until the ticket page is back
+  try {
+    return await followTabToTicketPage(session, outcome, stuck, ring);
+  } finally {
+    clearTimeout(ring.timer);                        // back, or the session ended: no ring
+  }
+}
+
+async function followTabToTicketPage(session, outcome, stuck, ring) {
   let ticketPageOpenings = 0;
   let rangForClick = Boolean(outcome.startedInWaitingRoom); // you are at the screen when you start there
-  const stuck = { since: performance.now(), failed: null, told: false };
   for (;;) {
     const next = await nextLoadedPage(session, stuck.told ? undefined : timeLeft(stuck.since, STUCK_MS));
     if (!next) {                                     // nothing new loaded for STUCK_MS
       tellTabIsStuck(session, stuck);
+      ringUnlessBack(session, ring, "the tab was stuck");
       continue;
     }
     if (next.failed) {
@@ -420,8 +436,11 @@ async function comeBackToTicketPage(session, outcome) {
     const place = placeOf(page.url, session.eventId);
 
     if (place === PLACE.botCheck || place === PLACE.queue) {
-      await waitForPersonInWaitingRoom(session, page, { ring: !rangForClick });
-      rangForClick = true;                           // one sound for one return
+      if (!rangForClick) {
+        ringUnlessBack(session, ring, "the tab reached the waiting room");
+        rangForClick = true;                         // one sound for one return
+      }
+      await waitForPersonInWaitingRoom(session, page);
       forgetStuck(stuck);                            // the time in the waiting room does not count
       continue;
     }
@@ -441,7 +460,7 @@ async function comeBackToTicketPage(session, outcome) {
   }
 }
 
-// The safety net's ring and log line, once for each page the tab is stuck on.
+// The safety net's log line, once for each page the tab is stuck on.
 function tellTabIsStuck(session, stuck) {
   stuck.told = true;
   const where = stuck.failed
@@ -452,7 +471,27 @@ function tellTabIsStuck(session, stuck) {
       "without reaching the game's ticket page. Open the game's ticket page in this tab, and the search " +
       "starts by itself when it loads; to end the session instead, click the extension's icon.",
   );
-  playRing("ended");
+}
+
+// Asks for the ended ring: it plays RING_UNLESS_BACK_MS from now unless the
+// return brings the ticket page back first. A ring already waiting covers
+// this one.
+function ringUnlessBack(session, ring, why) {
+  if (ring.timer !== null) {
+    return;
+  }
+  console.log(
+    `Arsenal extension: tab ${session.tabId}: ${why}; the ended ring plays in ${RING_UNLESS_BACK_MS / 60000} minutes ` +
+      "unless the ticket page is back by then.",
+  );
+  ring.timer = setTimeout(() => {
+    ring.timer = null;
+    console.warn(
+      `Arsenal extension: tab ${session.tabId} has not come back to the ticket page ` +
+        `${RING_UNLESS_BACK_MS / 60000} minutes after ${why}; playing the ended ring.`,
+    );
+    playRing("ended");
+  }, RING_UNLESS_BACK_MS);
 }
 
 function forgetStuck(stuck) {
@@ -473,19 +512,16 @@ function timeLeft(since, ms) {
 // "Yes, I'm here" and, since 2026-12-18, "Yes, please" whenever the page
 // shows them, and the worker logs each
 // click. A captcha, or a button the clicker does not know, is still yours.
-// The extension also plays the ended ring once, shows CLICK on its toolbar
-// icon, and shows the display-only monitor at the top of each page of the
-// waiting room.
+// The extension also shows CLICK on its toolbar icon and the display-only
+// monitor at the top of each page of the waiting room; the return asks for
+// the ended ring.
 //
 // Queue-it shows the button on more than one address, so every page of the
 // waiting room, the queue included, is treated as one place here: the wait
 // lasts until the tab leaves hd-queue.eticketing.co.uk.
-async function waitForPersonInWaitingRoom(session, page, { ring }) {
+async function waitForPersonInWaitingRoom(session, page) {
   console.warn(`Arsenal extension: tab ${session.tabId} is in the waiting room; the clicker answers its checks.`);
   showOnToolbarIcon(session.tabId, TOOLBAR.waitingRoom);
-  if (ring) {
-    playRing("ended");                                 // one sound, once
-  }
   // The clicks, then the queue, move the tab on; the clicker and the
   // monitor start on each page of the waiting room the tab loads meanwhile.
   await waitUntilTabLeavesWaitingRoom(session, page, async (roomPage) => {
