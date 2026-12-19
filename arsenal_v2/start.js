@@ -2,7 +2,7 @@
 // when you click the toolbar icon on the game's ticket page or in the site's
 // waiting room, where the extension shows nothing (R7). The start file is a
 // text file on your machine that holds the session's game, ticket count,
-// email address, number to call, and the price bands to skip (2026-12-19,
+// email address, number to call, and the blocks and price bands to skip (2026-12-19,
 // your decisions);
 // start_file.example.txt shows its lines. The service worker opens this
 // window with the tab's number in its address (start.html?tab=7). Picking the
@@ -38,7 +38,7 @@ field("file").addEventListener("change", async () => {
     `Game ${form.eventId}, ${form.ticketCount === 1 ? "1 ticket" : "2 tickets together"}.\n` +
     `Emails to ${form.email}.\n` +
     (form.phone ? `Calls ${form.phone} on a win.` : "No call on a win.") +
-    (form.skip.length ? `\nSkips price bands starting with: ${form.skip.join(", ")}.` : "\nSkips no price band.");
+    (form.skip.length ? `\nSkips blocks and price bands named with: ${form.skip.join(", ")}.` : "\nSkips nothing.");
   field("ok").disabled = false;
   field("ok").focus();
 });
@@ -82,7 +82,7 @@ function readStartFile(text) {
     if (name === "skip") {
       const band = match[2].trim().replace(/\s+/g, " ");
       if (band === "") {
-        return { error: `Line ${index + 1} of the file has "skip:" with no price band name after it.` };
+        return { error: `Line ${index + 1} of the file has "skip:" with no name after it, such as Club Level.` };
       }
       skip.push(band);
       continue;

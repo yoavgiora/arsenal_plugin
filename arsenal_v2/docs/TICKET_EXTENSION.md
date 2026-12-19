@@ -103,22 +103,30 @@ searches on.
   game number, ticket count, email address, number to call, and skip
   lines, one `name: value` line each (2026-12-19).
   `start_file.example.txt` shows the lines.
-- **Price band**: the site's grouping of seats by price, such as "Club
-  Level Tier 2" or "Lower Tier 1". The search answer gives each band
-  by its code alone; the event's config names it.
+- **Block name**: a block with its level, as the event's config and
+  the basket page name it, such as "42 Club Level", "13 Lower Tier" or
+  "118 Upper Tier"; a named space keeps its own name, such as "Diamond
+  Club". The search answer gives only an area's id; the config maps it
+  to the block name.
+- **Price band**: the site's grouping of seats by price, such as "Half
+  Way Line Seats". Its names differ from game to game and need not
+  name the level. The search answer gives each band by its code alone;
+  the event's config names it and gives its prices.
 - **Skip line**: a `skip:` line of the start file, such as `skip: Club
-  Level`. A price band whose name starts with it is never locked or
-  put in the basket (2026-12-19).
+  Level`. A listing whose block name or price band name contains it
+  is never locked or put in the basket (2026-12-19).
 - **Skipped listing**: a check whose search listed tickets only in
-  skipped price bands. Nothing is locked; the banner says so, and the
+  skipped blocks or price bands. Nothing is locked; the banner says so, and the
   skipped email goes out.
 - **Start email**: the email "Looking arsenal tickets for" and the
   signed-in user, sent once per session at its first run: the game,
-  its date and ground, the adult price of each price band with the
-  skipped ones marked, and the user (2026-12-19).
+  its date and ground, the blocks by level with each level marked
+  skipped or taken, the adult price of each price band, and the user
+  (2026-12-19).
 - **Skipped email**: the email "Not adding ticket to basket", which
-  names the blocks and price bands skipped, once for each block and
-  band in a session. No call goes with it.
+  names each block skipped with its price band and price, such as "42
+  Club Level, Half Way Line Seats, £382.00", once for each in a
+  session. No call goes with it.
 - **Start window**: a small window of the extension's own, which opens
   when you click the toolbar icon on the game's ticket page or in the
   waiting room. Its one field is the start file, picked from your
@@ -476,7 +484,8 @@ site answers the one before it.
    and both sides measure on a monotonic clock. This is the search loop, and it has no limit on the number of
    checks.
 4. **Lock seats.** When the ticket exchange lists tickets, the page
-   steps first drop every price band a skip line names. When nothing
+   steps first drop every listing whose block or price band a skip
+   line names. When nothing
    is left, nothing is locked: the banner names the blocks and bands
    skipped, the skipped email goes out for any not yet told, and the
    run returns to the pause. Otherwise the page steps ask the site at
@@ -544,7 +553,7 @@ loading an address in the tab:
 
 | Step | Request or address loaded |
 |---|---|
-| Event config (`sendEventConfigRequest`) | `GET EDP/Event/Config/` and the event number: the event's settings, the page's own first request; its price list names each price band by its code |
+| Event config (`sendEventConfigRequest`) | `GET EDP/Event/Config/` and the event number: the event's settings, the page's own first request; it names each area's block, such as "42 Club Level", and each price band's name and prices |
 | Search (`sendSearchRequest`) | `GET EDP/Seats/AvailableResale`: which areas have ticket exchange seats for the event, the quantity, and whether they must be together |
 | Lock (`sendLockRequests`) | `POST EDP/BestAvailable/ResaleSeats`: hold that many seats in this area and price band for you |
 | Add to basket (`sendBasketRequest`) | `PUT EDP/BestAvailable/ResaleSeats`: put the held seats in the basket at this price class |
@@ -791,34 +800,45 @@ The design rests on these decisions:
   banner tell you.
 - **A start email** (2026-12-19, your decision). Once per session,
   when its first run has read the page and the event's config, the
-  extension emails the game with its date and ground, the price list,
-  and the signed-in user, under the subject "Looking arsenal tickets
-  for" and the user. The price list gives each band's adult face value
-  from the config, the highest price for a band with no adult price,
-  marks the bands a skip line skips, and names the booking fee per
-  ticket. An email that could not be sent shows on the banner and is
+  extension emails the game with its date and ground, the blocks by
+  level, the price list, and the signed-in user, under the subject
+  "Looking arsenal tickets for" and the user. It uses only what is
+  known at load time, the event's config. The blocks are grouped by the
+  level in their names, such as "Club Level, blocks 41 to 84:
+  skipped", and the areas with names of their own, such as "Diamond
+  Club", are listed as skipped or taken. The price list gives each
+  band's adult face value, the highest price for a band with no adult
+  price, and the booking fee per ticket. The config never says which
+  blocks a band covers, so the email keeps the two lists apart and
+  says so. An email that could not be sent shows on the banner and is
   tried again at the next run; it never stops the search. The basket
   of 2026-12-18 held a Club Level Tier 2 seat at £47.50, the config's
   face value for that band, so the face value is taken as the price
   paid until a resale win shows otherwise.
-- **Skip price bands, and say so** (2026-12-19, your decision). The
-  start file's skip lines name the price bands never taken, by the
-  start of their names: `skip: Club Level` skips Club Level Tier 1, 2
-  and 3 and Club Level+. A filter of what to skip, not what to take,
-  so a band the site adds later is taken unless skipped. A band the
-  event's config does not name is skipped too, since the extension
-  cannot tell it from one you skip. When a check lists only skipped
-  bands, nothing is locked and the skipped email goes out: its subject
-  is "Not adding ticket to basket" and the signed-in user, and it names
-  each block and band, once per block and band in the session, with no
-  call. An email that could not be sent is tried again at the next
-  check that lists the same tickets, and the banner says it failed. The
-  block is the area's label on the page's seat map, such as "block
-  43"; the search answer gives only the area's id. The config holds
-  face values, not resale prices, so a band is chosen by name, not by
-  price. The win email and call still read the block, row, seat and
-  price from the basket page, which is the only place that names
-  them.
+- **Skip blocks by level, and say so** (2026-12-19, your decision).
+  The start file's skip lines name what is never taken, matched
+  against each listing's block name and price band name: `skip: Club
+  Level` skips "42 Club Level" and every Club Level block in any game.
+  The level is matched on the block name because price band names
+  differ by game: in game 3984 Club Level seats are "Half Way Line
+  Seats", "Midfield Seats" and the like, while in game 4037 they are
+  "Club Level Tier 2". The block names come from the event's config,
+  `Areas` for each area's block number and `Attraction.BlockInformation`
+  for that number's full name, the same names the basket page and the
+  win email use, so the filter and every email share one set of terms.
+  A filter of what to skip, not what to take, so a block the site adds
+  later is taken unless skipped. An area the config does not name is
+  skipped too, since its level cannot be told. When a check lists only
+  skipped listings, nothing is locked and the skipped email goes out:
+  its subject is "Not adding ticket to basket" and the signed-in user,
+  and it names each block with its price band and face value, once per
+  listing in the session, with no call. An email that could not be
+  sent is tried again at the next check that lists the same tickets,
+  and the banner says it failed. The win email and call still read the
+  row, seat and price from the basket page, which is the only place
+  that names them. Until a few hours earlier the same day, the filter
+  matched the start of the price band name alone, which skipped
+  nothing in game 3984.
 - **The banner carries a monitor** (2026-12-13, your request). Its
   first line shows the time the session has been active and the number
   of re-entries (added 2026-12-15). Its second line shows, since the
@@ -1221,7 +1241,7 @@ and any order. Blank lines and lines starting with `#` are passed over.
 | `tickets:` | `1` or `2` | The same |
 | `email:` | An address of the form `name@domain.tld` | The same |
 | `phone:` | Blank or missing for no call, or `+` and 8 to 15 digits; spaces, dashes and brackets are dropped | The same; a number without a Twilio key in `config.js` is refused by the service worker |
-| `skip:` | The start of a price band's name, such as `Club Level`; case does not matter. Any number of lines, none for no filter | The window says what to fix when it is blank |
+| `skip:` | Part of a block name or price band name, such as `Club Level`, `Upper Tier` or `Lower Tier`; case does not matter. Any number of lines, none for no filter | The window says what to fix when it is blank |
 
 Any other line, or a name other than `skip` given twice, is refused the same way. Once
 the file is picked, the window shows its values, and OK starts the
@@ -1294,7 +1314,7 @@ measurements.
 |---|---|---|---|
 | Search, regular sale; sent by the ticket page, not by the extension | `GET EDP/Seats/AvailableRegular` with the event, the quantity, and whether the seats must be together | A list of areas; an empty list means no tickets | 262 ms |
 | Search, ticket exchange | `GET EDP/Seats/AvailableResale` with the same values | A list of areas, each with its price bands and free seats; an empty list means no tickets | 282 ms |
-| Event config; sent by the ticket page as it loads, and by the extension at the start of each run | `GET EDP/Event/Config/` and the event number, with the header `X-Requested-With: XMLHttpRequest`; opened directly in a tab it answers with an error | The event's settings; `Prices.Prices` lists each price with its band's code, `PriceCategory`, and name, `PriceCategoryDescription` | Not measured |
+| Event config; sent by the ticket page as it loads, and by the extension at the start of each run | `GET EDP/Event/Config/` and the event number, with the header `X-Requested-With: XMLHttpRequest`; opened directly in a tab it answers with an error | The event's settings; `Prices.Prices` lists each price with its band's code, `PriceCategory`, and name, `PriceCategoryDescription`; `Areas` gives each area's id, `Id`, and block number, `Name`; `Attraction.BlockInformation` gives each block number's full name, such as "42 Club Level" | Not measured |
 | Lock | `POST EDP/BestAvailable/ResaleSeats` with the event, the quantity, the area, and the price band | `LockedSeats`, one entry for each seat now held for you | 333 ms |
 | Add to basket | `PUT EDP/BestAvailable/ResaleSeats` with the locked seats and their price class | Status 200 | 339 ms |
 | Basket count | `POST Checkout/Basket/ItemsCount` | The number of items in the basket | 232 ms |

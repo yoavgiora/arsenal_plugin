@@ -3,9 +3,10 @@
 # game: the number at the end of the game's ticket page address.
 # tickets: 1 or 2.
 # phone: the number called on a win, with its country code; blank for no call.
-# skip: a price band never put in the basket: every band whose name starts with
-#   it, so "Club Level" skips Club Level Tier 1, 2, 3 and Club Level+. One per
-#   line, as many lines as needed. A listing only in skipped bands sends the
+# skip: never put in the basket a block or price band whose name contains it,
+#   as the event names them: "Club Level" skips "42 Club Level" and every other
+#   Club Level block; "Upper Tier" and "Lower Tier" work the same way. One per
+#   line, as many lines as needed. A listing only in skipped blocks sends the
 #   "Not adding ticket to basket" email instead, with no call.
 game: 3984
 tickets: 2

@@ -167,36 +167,64 @@
     return name || `Game ${location.pathname.match(/\/EDP\/Event\/Index\/(\d+)/)?.[1] ?? "unknown"}`;
   }
 
-  // The game's price bands from the event's config, the answer the page
-  // itself asks for as it loads. Returns { names, prices, fee }: the name of
-  // each band by its code, { "180": "Club Level Tier 2", ... }, since the
-  // search answer names a band by its code alone; each band's adult face
-  // value in the config's order, [{ band, price }], for the start email; and
-  // the booking fee per ticket. A band with no adult price gives its highest.
-  // An answer with no price list ends the session: without the names the
-  // filter cannot tell which listings to skip.
+  // The game's blocks and price bands from the event's config, the answer
+  // the page itself asks for as it loads. The search answer names an area by
+  // its id and a band by its code alone; the config names both, in the terms
+  // the basket page uses (2026-12-19). Returns { blocks, bands, prices, fee }:
+  //   blocks  each area's block name by its id, { "1648": "42 Club Level" }
+  //   bands   each band's name and adult face value by its code,
+  //           { "31": { name: "Half Way Line Seats", price: "£382.00" } }
+  //   prices  the same bands in the config's order, [{ band, price }], for
+  //           the start email
+  //   fee     the booking fee per ticket
+  // A band with no adult price gives its highest. An answer with no areas or
+  // no price list ends the session: without them the filter cannot tell
+  // which listings to skip.
   async function sendEventConfigRequest(eventId) {
     const answer = await siteRequest("GET", `/EDP/Event/Config/${eventId}`);
-    const prices = answer.json?.Prices?.Prices;
-    if (!Array.isArray(prices) || prices.length === 0) {
-      throw stopRun(`The event's config named no price bands: ${answerStart(answer.text)}`);
+    const config = answer.json;
+    const prices = config?.Prices?.Prices;
+    if (!Array.isArray(prices) || prices.length === 0 || !Array.isArray(config.Areas) || config.Areas.length === 0) {
+      throw stopRun(`The event's config named no areas or no price bands: ${answerStart(answer.text)}`);
     }
-    const names = {};
+    const bands = {};
     const adult = new Map();
     for (const price of prices) {
       const name = String(price.PriceCategoryDescription ?? "").trim();
-      names[String(price.PriceCategory)] = name;
       const isAdult = /adult$/i.test(String(price.PriceTypeDescription ?? "").trim());
       const kept = adult.get(name);
       if (!kept || (isAdult && !kept.isAdult) || (isAdult === kept.isAdult && price.Price > kept.value)) {
         adult.set(name, { isAdult, value: price.Price, price: price.PriceFormatted });
       }
+      bands[String(price.PriceCategory)] = { name, price: adult.get(name).price };
     }
     return {
-      names,
+      blocks: blockNames(config),
+      bands,
       prices: [...adult].map(([band, { price }]) => ({ band, price })),
       fee: prices[0].TicketFeeFormatted ?? "",
     };
+  }
+
+  // Each area's block name by the area's id. An area gives its block's
+  // number, such as "42"; the config's block list names that number with its
+  // level, "42 Club Level". When it gives more than one name for a number,
+  // such as "1 Lower Tier" and "1 Lower Tier (The Touchline)", the shortest
+  // is kept. An area with no such name, such as "Diamond Club", keeps its own.
+  function blockNames(config) {
+    const byNumber = {};
+    for (const [name, numbers] of Object.entries(config.Attraction?.BlockInformation ?? {})) {
+      for (const number of numbers ?? []) {
+        const kept = byNumber[number];
+        if (!kept || name.length < kept.length) byNumber[number] = name.trim();
+      }
+    }
+    const blocks = {};
+    for (const area of config.Areas) {
+      const own = String(area.DisplayName ?? area.Name ?? "").trim();
+      blocks[String(area.Id)] = byNumber[String(area.Name ?? "").trim()] ?? own;
+    }
+    return blocks;
   }
 
   // ------------------------------------------------ search, lock, basket
@@ -211,7 +239,7 @@
   //   { failed: kind, detail, waitFromMsAgo }     a failed check, one of FAILED_CHECK below
   //   { noTickets: true, answeredInMs, toggle, waitFromMsAgo }
   //   { lost: true, waitFromMsAgo }               tickets were listed, someone else locked them first
-  //   { filtered: [{ block, band }], waitFromMsAgo }  every listing was in a band the start file skips
+  //   { filtered: [{ block, band, price }], waitFromMsAgo }  every listing was in a block or band the start file skips
   //   { won: true }                               the basket count rose by the tickets wanted
   // and, from `run` alone, while a check given up earlier was still running:
   //   { earlierCheckEnded: true, waitFromMsAgo }  it ended within this check's limit without tickets
@@ -225,7 +253,7 @@
   // so that the flow counts it in the run (R8, 2026-12-17). A failure of the
   // lock or basket requests is thrown with `counted`: "accepted", as the
   // search listed areas, so the totals count it as the page flow did.
-  async function sendSearchLockAndBasketRequests({ eventId, ticketCount, check, basketBefore, searchTimeoutMs, bands, skip }) {
+  async function sendSearchLockAndBasketRequests({ eventId, ticketCount, check, basketBefore, searchTimeoutMs, blocks, bands, skip }) {
     // The page does not search the exchange while its toggle is off, and the
     // run does not go behind the page's back.
     const toggle = readExchangeToggle();
@@ -266,7 +294,7 @@
 
       // Tickets are listed. Bands the start file skips are never locked; when
       // nothing else is listed, the flow tells you what was skipped.
-      const { wanted, skipped } = filterListings(answer.json, bands, skip);
+      const { wanted, skipped } = filterListings(answer.json, blocks, bands, skip);
       if (wanted.length === 0) {
         console.log(`Arsenal extension: check ${check} listed only skipped bands: ${JSON.stringify(skipped)}`);
         return { filtered: skipped, waitFromMsAgo: msAgo(answeredAt) };
@@ -294,23 +322,26 @@
   }
 
   // Splits the listed areas into the ones whose price bands may be taken, with
-  // only those bands, and the { block, band } of each band skipped. A band is
-  // skipped when its name starts with a `skip` entry, case aside (2026-12-19,
-  // your decision); a band the config does not name is skipped too, since it
-  // cannot be told apart from one you skip. The block is the area's label on
-  // the page's seat map.
-  function filterListings(areas, bands, skip) {
+  // only those bands, and the { block, band, price } of each band skipped, in
+  // the config's terms. A band is skipped when its block's name or its own
+  // name contains a `skip` entry, case aside, so that "Club Level" skips "42
+  // Club Level" in every game (2026-12-19, your decision). An area the config
+  // does not name is skipped too, since its level cannot be told.
+  function filterListings(areas, blocks, bands, skip) {
     const skips = skip.map((name) => name.toLowerCase());
+    const named = (name) => skips.some((entry) => name.toLowerCase().includes(entry));
     const wanted = [];
     const skipped = [];
     for (const area of areas) {
+      const block = blocks[String(area.AreaId)];
       const kept = [];
       for (const band of area.PriceBands ?? []) {
-        const name = bands[String(band.PriceBandCode)];
-        if (name && !skips.some((prefix) => name.toLowerCase().startsWith(prefix))) {
+        const known = bands[String(band.PriceBandCode)];
+        const bandName = known?.name ?? `price band ${band.PriceBandCode}`;
+        if (block && !named(block) && !named(bandName)) {
           kept.push(band);
         } else {
-          skipped.push({ block: blockOf(area.AreaId), band: name || `price band ${band.PriceBandCode}, not in the event's price list` });
+          skipped.push({ block: block ?? `area ${area.AreaId}, not in the event's config`, band: bandName, price: known?.price ?? "" });
         }
       }
       if (kept.length > 0) {
@@ -318,13 +349,6 @@
       }
     }
     return { wanted, skipped };
-  }
-
-  // The block an area is, as the page's seat map labels it, such as "43";
-  // the area's id when the map does not show it.
-  function blockOf(areaId) {
-    const label = document.getElementById(`s_${areaId}`)?.textContent?.trim();
-    return label ? `block ${label}` : `area ${areaId}`;
   }
 
   // The ways a search fails, as a failed check names them; flow.js counts each
@@ -547,13 +571,23 @@
   // that time is aborted and thrown with `timedOut`, and not sent again:
   // the flow decides what follows. Without it a request waits as long as the
   // site takes, so a lock is never cut off in flight.
+  //
+  // Every request but the search, which runs at every check, writes a line
+  // to the page's console as it is sent and one when its answer arrives, so
+  // that a request that never answers shows as a line with no answer
+  // (2026-12-19, while the event config request hung).
   async function siteRequest(method, path, body, timeoutMs) {
     let lastFailure = "";
+    const logged = !path.startsWith("/EDP/Seats/AvailableResale");
+    const name = requestName(method, path);
 
     for (let attempt = 0; attempt <= TRANSIENT_RETRIES; attempt += 1) {
       if (attempt > 0) {
         await new Promise((resolve) => window.setTimeout(resolve, 500 * 2 ** attempt));
       }
+      const sentAt = performance.now();
+      const took = () => `${Math.round(performance.now() - sentAt)} ms`;
+      if (logged) console.log(`Arsenal extension: sending ${name}, try ${attempt + 1}.`);
 
       const abort = timeoutMs ? new AbortController() : null;
       let gaveUp = false;
@@ -587,7 +621,11 @@
         } catch (error) {
           if (gaveUp) throw timeout();
           lastFailure = String(error);
+          if (logged) console.warn(`Arsenal extension: ${name} failed in transit after ${took()}: ${lastFailure}`);
           continue;
+        }
+        if (logged) {
+          console.log(`Arsenal extension: ${name} answered status ${response.status} after ${took()}; reading its body.`);
         }
 
         if (response.status >= 500) {
@@ -629,6 +667,7 @@
       } catch (error) {
         json = null;
       }
+      if (logged) console.log(`Arsenal extension: ${name} body read after ${took()}, ${text.length} characters.`);
       return { status: response.status, text, json };
     }
 

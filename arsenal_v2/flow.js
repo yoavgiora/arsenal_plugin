@@ -195,7 +195,7 @@ async function searchUntilTickets(session, documentId, howBack) {
 // { reload } when its page steps timed out three times, or { won } when a
 // check given up in the run before put the tickets in the basket after all.
 async function startRun(session, documentId, howBack) {
-  session.run = { documentId, failures: 0, checkGivenUp: false, basketBefore: null, user: null, game: null, bands: null };
+  session.run = { documentId, failures: 0, checkGivenUp: false, basketBefore: null, user: null, game: null, blocks: null, bands: null };
   session.tab.runDocumentId = documentId;
   session.tab.leftRunPage = null;
   showOnToolbarIcon(session.tabId, TOOLBAR.searching); // "ON" on the toolbar icon while the run lasts
@@ -220,12 +220,14 @@ async function startRun(session, documentId, howBack) {
   }
   Object.assign(session.run, { user: page.user, game: page.game, when: page.when });
   await rememberSession(session);
-  // The names of the game's price bands, for the start file's skip lines.
+  // The names of the game's blocks and price bands, for the start file's skip
+  // lines and the emails.
   const config = await stepOfRun(session, "sendEventConfigRequest", () =>
     inPage(session, "sendEventConfigRequest", session.eventId),
   );
   if (config.reload) return config;
-  session.run.bands = config.value.names;
+  session.run.blocks = config.value.blocks;
+  session.run.bands = config.value.bands;
   if (!session.startTold) {
     await tellYouTheSearchStarted(session, config.value);
   }
@@ -295,6 +297,7 @@ async function checkAndTakeTickets(session) {
       check: totals.checks + 1,
       basketBefore: session.run.basketBefore,
       searchTimeoutMs: SEARCH_TIMEOUT_MS,
+      blocks: session.run.blocks,
       bands: session.run.bands,
       skip: session.skip,
     });
@@ -586,20 +589,31 @@ function howTabCameBack(session, outcome) {
 // ========================================================= the start email
 
 // The one email at the start of a session, at its first run once the page
-// and the event's config are read (2026-12-19, your decision): the game, the
-// price list, and the signed-in user. Its subject is "Looking arsenal
-// tickets for" and the user. A failure shows on the banner and is tried again
-// at the next run; it never stops the search.
-async function tellYouTheSearchStarted(session, { prices, fee }) {
+// and the event's config are read (2026-12-19, your decisions): the game, the
+// blocks by level with the ones skipped and taken, the price list, and the
+// signed-in user. Its subject is "Looking arsenal tickets for" and the user.
+// It uses only what is known at load time: the config names every block with
+// its level and every price band with its price, but never which band covers
+// which block, so the two lists stand apart. A failure shows on the banner
+// and is tried again at the next run; it never stops the search.
+async function tellYouTheSearchStarted(session, { blocks, prices, fee }) {
   const run = session.run;
-  const skipped = (band) => session.skip.some((prefix) => band.toLowerCase().startsWith(prefix.toLowerCase()));
+  const skipped = (name) => session.skip.some((entry) => name.toLowerCase().includes(entry.toLowerCase()));
+  const mark = (name) => (skipped(name) ? "skipped" : "taken");
   const tickets = session.ticketCount === 1 ? "1 ticket" : `${session.ticketCount} tickets together`;
+  const { levels, named } = blocksByLevel(Object.values(blocks));
+  const namedOf = (which) => named.filter((name) => mark(name) === which);
   const body =
     `Looking for Arsenal tickets.\n\n` +
     `Game: ${run.game}${run.when ? `, ${run.when}` : ""} (event ${session.eventId}).\n` +
     `Searching for ${tickets}` +
-    (session.skip.length ? `, skipping price bands starting with: ${session.skip.join(", ")}.\n\n` : ".\n\n") +
-    `Prices, adult face value${fee ? `, plus a ${fee} booking fee per ticket` : ""}:\n` +
+    (session.skip.length ? `, skipping every block and price band whose name contains: ${session.skip.join(", ")}.\n\n` : ", skipping nothing.\n\n") +
+    `Blocks:\n` +
+    levels.map(({ level, numbers }) => `- ${level}, blocks ${ranges(numbers)}: ${mark(level)}`).join("\n") +
+    (namedOf("skipped").length ? `\n- Other areas skipped: ${namedOf("skipped").join(", ")}` : "") +
+    (namedOf("taken").length ? `\n- Other areas taken: ${namedOf("taken").join(", ")}` : "") +
+    `\n\nPrice bands, adult face value${fee ? `, plus a ${fee} booking fee per ticket` : ""}. ` +
+    `The site does not say which blocks each band covers:\n` +
     prices.map(({ band, price }) => `- ${band}: ${price}${skipped(band) ? " (skipped)" : ""}`).join("\n") +
     `\n\nThe user is: ${run.user}.`;
   const mail = await sendEmail(session.email, `Looking arsenal tickets for ${run.user}`, body);
@@ -611,18 +625,52 @@ async function tellYouTheSearchStarted(session, { prices, fee }) {
   session.startTold = true;
 }
 
+// The config's block names grouped by level: a name such as "42 Club Level"
+// is block 42 of the level "Club Level"; any other name, such as "Diamond
+// Club", is an area of its own. Levels come in the order of their lowest
+// block.
+function blocksByLevel(names) {
+  const levels = new Map();
+  const named = new Set();
+  for (const name of names) {
+    const match = name.match(/^(\d+)\s+(.+)$/);
+    if (!match) {
+      named.add(name);
+      continue;
+    }
+    const level = match[2].trim();
+    if (!levels.has(level)) levels.set(level, new Set());
+    levels.get(level).add(Number(match[1]));
+  }
+  const sorted = [...levels].map(([level, numbers]) => ({ level, numbers: [...numbers].sort((a, b) => a - b) }));
+  sorted.sort((a, b) => a.numbers[0] - b.numbers[0]);
+  return { levels: sorted, named: [...named].sort() };
+}
+
+// Block numbers as ranges: [1, 2, 3, 5] as "1 to 3, 5".
+function ranges(numbers) {
+  const parts = [];
+  for (let i = 0; i < numbers.length; i += 1) {
+    let j = i;
+    while (j + 1 < numbers.length && numbers[j + 1] === numbers[j] + 1) j += 1;
+    parts.push(j > i ? `${numbers[i]} to ${numbers[j]}` : `${numbers[i]}`);
+    i = j;
+  }
+  return parts.join(", ");
+}
+
 // ======================================================= skipped tickets
 
-// A check listed tickets only in price bands the start file skips: nothing
+// A check listed tickets only in blocks or price bands the start file skips: nothing
 // was locked. The banner says so at every such check, and the email "Not
 // adding ticket to basket" goes once for each block and band in the session,
 // with no call and no ring (2026-12-19, your decision). A block and band is
 // counted as told only once its email has gone, so an email that failed is
 // tried again at the next check that lists it.
 async function tellYouTicketsWereSkipped(session, skipped) {
-  const where = (listing) => `${listing.block}, ${listing.band}`;
+  const where = (listing) => [listing.block, listing.band, listing.price].filter(Boolean).join(", ");
   const listed = [...new Set(skipped.map(where))];
-  await showOnBanner(session, `Tickets listed only in skipped bands: ${listed.join("; ")}. Searching again.`);
+  await showOnBanner(session, `Tickets listed only in skipped blocks: ${listed.join("; ")}. Searching again.`);
   const fresh = listed.filter((listing) => !session.skippedTold.has(listing));
   if (fresh.length === 0) {
     return;
@@ -632,13 +680,13 @@ async function tellYouTicketsWereSkipped(session, skipped) {
     session.email,
     `Not adding ticket to basket: ${session.run.user}`,
     `Not adding ticket to basket. The site listed ${tickets} for ${session.run.game}, ` +
-      `but only in price bands the start file skips (skip: ${session.skip.join(", ")}):\n\n` +
+      `but only in blocks or price bands the start file skips (skip: ${session.skip.join(", ")}):\n\n` +
       fresh.map((listing) => `- ${listing}`).join("\n") +
       "\n\nNothing was locked or put in the basket. The search goes on.",
   );
   if (!mail.ok) {
     console.error(`Arsenal extension: the skipped-tickets email could not be sent: ${mail.error}`);
-    await showOnBanner(session, `Tickets listed only in skipped bands. The email about them could not be sent: ${mail.error}`);
+    await showOnBanner(session, `Tickets listed only in skipped blocks. The email about them could not be sent: ${mail.error}`);
     return;
   }
   fresh.forEach((listing) => session.skippedTold.add(listing));
@@ -748,7 +796,7 @@ function newSession(tabId, page, { eventId, ticketCount, email, phone, skip }) {
     // The start of each price band name never taken, as "Club Level".
     skip,
     // The blocks and bands already told about in a "Not adding ticket to
-    // basket" email, as "block 43, Club Level Tier 2".
+    // basket" email, as "42 Club Level, Half Way Line Seats, £382.00".
     skippedTold: new Set(),
     // True once the start email has gone.
     startTold: false,
