@@ -118,9 +118,10 @@
   // ------------------------------------------------------------ reading the page
 
   // What a run reads from the page at its start: the exchange toggle, the
-  // signed-in user and the game's name, for the email.
+  // signed-in user, and the game's name and when and where it is played, for
+  // the emails.
   function readTicketPage() {
-    return { toggle: readExchangeToggle(), user: readSignedInUser(), game: readGameName() };
+    return { toggle: readExchangeToggle(), user: readSignedInUser(), game: readGameName(), when: readGameWhen() };
   }
 
   // The state of the page's "Include Tickets Posted on Ticket Exchange" toggle:
@@ -145,15 +146,33 @@
     return [name, membership && `member ${membership}`].filter(Boolean).join(", ");
   }
 
+  // The date, time and ground under the game's name, such as "Sun 10 January
+  // 2027, 14:00 • Emirates Stadium": the text of the date line before its
+  // links. Empty when the page does not show it.
+  function readGameWhen() {
+    const line = document.querySelector(".eventinfo__date");
+    if (!line) {
+      return "";
+    }
+    const text = [...line.childNodes]
+      .filter((node) => node.nodeType === Node.TEXT_NODE)
+      .map((node) => node.textContent)
+      .join(" ");
+    return text.replace(/\s+/g, " ").replace(/\s*•\s*/g, " • ").trim();
+  }
+
   function readGameName() {
     // The page's only h1 belongs to a hidden dialog; the game name is this heading.
     const name = document.querySelector(".eventinfo__name")?.textContent?.trim().replace(/\s+/g, " ");
     return name || `Game ${location.pathname.match(/\/EDP\/Event\/Index\/(\d+)/)?.[1] ?? "unknown"}`;
   }
 
-  // The name of each price band of the game, by its code, from the event's
-  // config, the answer the page itself asks for as it loads: { "180": "Club
-  // Level Tier 2", ... }. The search answer names a band by its code alone.
+  // The game's price bands from the event's config, the answer the page
+  // itself asks for as it loads. Returns { names, prices, fee }: the name of
+  // each band by its code, { "180": "Club Level Tier 2", ... }, since the
+  // search answer names a band by its code alone; each band's adult face
+  // value in the config's order, [{ band, price }], for the start email; and
+  // the booking fee per ticket. A band with no adult price gives its highest.
   // An answer with no price list ends the session: without the names the
   // filter cannot tell which listings to skip.
   async function sendEventConfigRequest(eventId) {
@@ -162,11 +181,22 @@
     if (!Array.isArray(prices) || prices.length === 0) {
       throw stopRun(`The event's config named no price bands: ${answerStart(answer.text)}`);
     }
-    const bands = {};
+    const names = {};
+    const adult = new Map();
     for (const price of prices) {
-      bands[String(price.PriceCategory)] = String(price.PriceCategoryDescription ?? "").trim();
+      const name = String(price.PriceCategoryDescription ?? "").trim();
+      names[String(price.PriceCategory)] = name;
+      const isAdult = /adult$/i.test(String(price.PriceTypeDescription ?? "").trim());
+      const kept = adult.get(name);
+      if (!kept || (isAdult && !kept.isAdult) || (isAdult === kept.isAdult && price.Price > kept.value)) {
+        adult.set(name, { isAdult, value: price.Price, price: price.PriceFormatted });
+      }
     }
-    return bands;
+    return {
+      names,
+      prices: [...adult].map(([band, { price }]) => ({ band, price })),
+      fee: prices[0].TicketFeeFormatted ?? "",
+    };
   }
 
   // ------------------------------------------------ search, lock, basket

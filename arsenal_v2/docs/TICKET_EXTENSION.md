@@ -112,6 +112,10 @@ searches on.
 - **Skipped listing**: a check whose search listed tickets only in
   skipped price bands. Nothing is locked; the banner says so, and the
   skipped email goes out.
+- **Start email**: the email "Looking arsenal tickets for" and the
+  signed-in user, sent once per session at its first run: the game,
+  its date and ground, the adult price of each price band with the
+  skipped ones marked, and the user (2026-12-19).
 - **Skipped email**: the email "Not adding ticket to basket", which
   names the blocks and price bands skipped, once for each block and
   band in a session. No call goes with it.
@@ -422,7 +426,7 @@ fails, the banner says so, and the basket is unaffected.
 
 | Part of a run | Calls | Grows with |
 |---|---|---|
-| Start | 1 event config, 1 basket count | Nothing, fixed |
+| Start | 1 event config, 1 basket count, and 1 start email at the session's first run | Nothing, fixed |
 | Search loop | 1 search for each check, and 1 skipped email for each new block and price band skipped; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
 | Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer, 1 load of the basket page in the background | The number of areas someone else took first |
 | End with tickets | 1 email request and, with a number, 1 call request, each sent again up to twice when it fails in transit | Nothing, fixed |
@@ -461,8 +465,9 @@ site answers the one before it.
 2. **Search.** The service worker loads the page steps into the ticket
    page, shows the banner, and verifies the exchange toggle: when the
    toggle is off, the run ends at once and tells you to turn it on. It
-   reads the event's config, for the names of the price bands, and the
-   basket count, then sends one check: a search of the ticket
+   reads the event's config, for the names and prices of the price
+   bands, and the basket count; at the session's first run it sends
+   the start email. Then it sends one check: a search of the ticket
    exchange for the wanted quantity, and for seats together when the
    quantity is two.
 3. **Pause.** When the answer is empty, the service worker waits the
@@ -784,6 +789,18 @@ The design rests on these decisions:
   A session
   that ends without tickets sends nothing: the ended ring and the red
   banner tell you.
+- **A start email** (2026-12-19, your decision). Once per session,
+  when its first run has read the page and the event's config, the
+  extension emails the game with its date and ground, the price list,
+  and the signed-in user, under the subject "Looking arsenal tickets
+  for" and the user. The price list gives each band's adult face value
+  from the config, the highest price for a band with no adult price,
+  marks the bands a skip line skips, and names the booking fee per
+  ticket. An email that could not be sent shows on the banner and is
+  tried again at the next run; it never stops the search. The basket
+  of 2026-12-18 held a Club Level Tier 2 seat at £47.50, the config's
+  face value for that band, so the face value is taken as the price
+  paid until a resale win shows otherwise.
 - **Skip price bands, and say so** (2026-12-19, your decision). The
   start file's skip lines name the price bands never taken, by the
   start of their names: `skip: Club Level` skips Club Level Tier 1, 2

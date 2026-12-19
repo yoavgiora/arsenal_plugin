@@ -218,14 +218,17 @@ async function startRun(session, documentId, howBack) {
         "Turn it on and start again.",
     );
   }
-  Object.assign(session.run, { user: page.user, game: page.game });
+  Object.assign(session.run, { user: page.user, game: page.game, when: page.when });
   await rememberSession(session);
   // The names of the game's price bands, for the start file's skip lines.
   const config = await stepOfRun(session, "sendEventConfigRequest", () =>
     inPage(session, "sendEventConfigRequest", session.eventId),
   );
   if (config.reload) return config;
-  session.run.bands = config.value;
+  session.run.bands = config.value.names;
+  if (!session.startTold) {
+    await tellYouTheSearchStarted(session, config.value);
+  }
 
   if (howBack) {
     // The ticket page sends its own search as it loads, and a return most
@@ -580,6 +583,34 @@ function howTabCameBack(session, outcome) {
   return howBack;
 }
 
+// ========================================================= the start email
+
+// The one email at the start of a session, at its first run once the page
+// and the event's config are read (2026-12-19, your decision): the game, the
+// price list, and the signed-in user. Its subject is "Looking arsenal
+// tickets for" and the user. A failure shows on the banner and is tried again
+// at the next run; it never stops the search.
+async function tellYouTheSearchStarted(session, { prices, fee }) {
+  const run = session.run;
+  const skipped = (band) => session.skip.some((prefix) => band.toLowerCase().startsWith(prefix.toLowerCase()));
+  const tickets = session.ticketCount === 1 ? "1 ticket" : `${session.ticketCount} tickets together`;
+  const body =
+    `Looking for Arsenal tickets.\n\n` +
+    `Game: ${run.game}${run.when ? `, ${run.when}` : ""} (event ${session.eventId}).\n` +
+    `Searching for ${tickets}` +
+    (session.skip.length ? `, skipping price bands starting with: ${session.skip.join(", ")}.\n\n` : ".\n\n") +
+    `Prices, adult face value${fee ? `, plus a ${fee} booking fee per ticket` : ""}:\n` +
+    prices.map(({ band, price }) => `- ${band}: ${price}${skipped(band) ? " (skipped)" : ""}`).join("\n") +
+    `\n\nThe user is: ${run.user}.`;
+  const mail = await sendEmail(session.email, `Looking arsenal tickets for ${run.user}`, body);
+  if (!mail.ok) {
+    console.error(`Arsenal extension: the start email could not be sent: ${mail.error}`);
+    await showOnBanner(session, `The start email could not be sent: ${mail.error}`);
+    return;
+  }
+  session.startTold = true;
+}
+
 // ======================================================= skipped tickets
 
 // A check listed tickets only in price bands the start file skips: nothing
@@ -719,6 +750,8 @@ function newSession(tabId, page, { eventId, ticketCount, email, phone, skip }) {
     // The blocks and bands already told about in a "Not adding ticket to
     // basket" email, as "block 43, Club Level Tier 2".
     skippedTold: new Set(),
+    // True once the start email has gone.
+    startTold: false,
     totals: newTotals(Date.now()),
     // The active run: its page, its failed checks, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.
