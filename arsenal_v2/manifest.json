@@ -28,5 +28,17 @@
   },
   "icons": {
     "72": "football_v2.png"
-  }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.eticketing.co.uk/arsenal/EDP/Event/Index/*"
+      ],
+      "js": [
+        "config_catcher.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
 }

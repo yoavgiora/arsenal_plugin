@@ -28,7 +28,7 @@
 
   const steps = {
     readTicketPage,
-    sendEventConfigRequest,
+    readEventConfig,
     sendSearchLockAndBasketRequests,
     sendBasketCountRequest,
     sendBasketTimerRequest,
@@ -167,10 +167,21 @@
     return name || `Game ${location.pathname.match(/\/EDP\/Event\/Index\/(\d+)/)?.[1] ?? "unknown"}`;
   }
 
+  // The hidden element the config catcher (config_catcher.js) writes the
+  // page's config answer into.
+  const CONFIG_ELEMENT_ID = "arsenal-extension-config";
+
   // The game's blocks and price bands from the event's config, the answer
-  // the page itself asks for as it loads. The search answer names an area by
-  // its id and a band by its code alone; the config names both, in the terms
-  // the basket page uses (2026-12-19). Returns { blocks, bands, prices, fee }:
+  // the page itself asks for as it loads, as the config catcher kept it. The
+  // run sends no config request of its own: the site refused one with status
+  // 403 (2026-12-19, your decision). Waits for the page's own answer, at most
+  // `limitMs`, since a run can start while the page is still loading. Returns
+  // { missing: true } when no copy is there by then: the page loaded before
+  // the extension did, so the catcher was not in it.
+  //
+  // The search answer names an area by its id and a band by its code alone;
+  // the config names both, in the terms the basket page uses (2026-12-19).
+  // Otherwise returns { blocks, bands, prices, fee }:
   //   blocks  each area's block name by its id, { "1648": "42 Club Level" }
   //   bands   each band's name and adult face value by its code,
   //           { "31": { name: "Half Way Line Seats", price: "£382.00" } }
@@ -180,12 +191,20 @@
   // A band with no adult price gives its highest. An answer with no areas or
   // no price list ends the session: without them the filter cannot tell
   // which listings to skip.
-  async function sendEventConfigRequest(eventId) {
-    const answer = await siteRequest("GET", `/EDP/Event/Config/${eventId}`);
-    const config = answer.json;
+  async function readEventConfig(eventId, limitMs) {
+    const element = await caughtConfig(eventId, limitMs);
+    if (!element) {
+      return { missing: true };
+    }
+    let config = null;
+    try {
+      config = JSON.parse(element.textContent);
+    } catch (error) {
+      config = null;
+    }
     const prices = config?.Prices?.Prices;
     if (!Array.isArray(prices) || prices.length === 0 || !Array.isArray(config.Areas) || config.Areas.length === 0) {
-      throw stopRun(`The event's config named no areas or no price bands: ${answerStart(answer.text)}`);
+      throw stopRun(`The event's config named no areas or no price bands: ${answerStart(element.textContent)}`);
     }
     const bands = {};
     const adult = new Map();
@@ -204,6 +223,31 @@
       prices: [...adult].map(([band, { price }]) => ({ band, price })),
       fee: prices[0].TicketFeeFormatted ?? "",
     };
+  }
+
+  // The catcher's element for this game, once the page's config answer has
+  // arrived, or null when it has not by `limitMs`.
+  function caughtConfig(eventId, limitMs) {
+    const find = () => {
+      const element = document.getElementById(CONFIG_ELEMENT_ID);
+      return element?.dataset.eventId === String(eventId) ? element : null;
+    };
+    return new Promise((resolve) => {
+      if (find()) {
+        resolve(find());
+        return;
+      }
+      const watcher = new MutationObserver(() => {
+        if (find()) finish(find());
+      });
+      const timer = window.setTimeout(() => finish(null), limitMs);
+      function finish(element) {
+        watcher.disconnect();
+        window.clearTimeout(timer);
+        resolve(element);
+      }
+      watcher.observe(document.documentElement, { childList: true });
+    });
   }
 
   // Each area's block name by the area's id. An area gives its block's

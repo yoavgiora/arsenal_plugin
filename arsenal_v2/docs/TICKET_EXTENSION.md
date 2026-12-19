@@ -434,7 +434,7 @@ fails, the banner says so, and the basket is unaffected.
 
 | Part of a run | Calls | Grows with |
 |---|---|---|
-| Start | 1 event config, 1 basket count, and 1 start email at the session's first run | Nothing, fixed |
+| Start | 1 basket count; the event config is the page's own answer, caught, and a page without one is reloaded once; and 1 start email at the session's first run | Nothing, fixed |
 | Search loop | 1 search for each check, and 1 skipped email for each new block and price band skipped; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
 | Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer, 1 load of the basket page in the background | The number of areas someone else took first |
 | End with tickets | 1 email request and, with a number, 1 call request, each sent again up to twice when it fails in transit | Nothing, fixed |
@@ -553,7 +553,7 @@ loading an address in the tab:
 
 | Step | Request or address loaded |
 |---|---|
-| Event config (`sendEventConfigRequest`) | `GET EDP/Event/Config/` and the event number: the event's settings, the page's own first request; it names each area's block, such as "42 Club Level", and each price band's name and prices |
+| Event config (`readEventConfig`) | No request of the extension's own: the page's own `GET EDP/Event/Config/` answer, kept by the config catcher as the page loads; it names each area's block, such as "42 Club Level", and each price band's name and prices |
 | Search (`sendSearchRequest`) | `GET EDP/Seats/AvailableResale`: which areas have ticket exchange seats for the event, the quantity, and whether they must be together |
 | Lock (`sendLockRequests`) | `POST EDP/BestAvailable/ResaleSeats`: hold that many seats in this area and price band for you |
 | Add to basket (`sendBasketRequest`) | `PUT EDP/BestAvailable/ResaleSeats`: put the held seats in the basket at this price class |
@@ -798,6 +798,21 @@ The design rests on these decisions:
   A session
   that ends without tickets sends nothing: the ended ring and the red
   banner tell you.
+- **The config is caught from the page, not asked for** (2026-12-19,
+  your decision). The site refused the extension's own config request
+  with status 403, while the page's own request at load time
+  succeeds. The config catcher, `config_catcher.js`, runs in every game
+  ticket page from the start of its load, before the site's scripts,
+  in the page's own script world. It listens to the page's
+  XMLHttpRequest for the config answer, which reaches the site
+  unchanged, and writes a copy into a hidden JSON element. It sends,
+  clicks and shows nothing, and does nothing more without a session. A
+  run reads the copy, waiting up to 20 seconds for the page's own
+  answer when the run starts while the page loads. A page that loaded
+  before the extension was installed or reloaded has no copy: the run
+  reloads it once, and a second page without a copy ends the session
+  with a loud stop. The risk: the site's bot protection could notice
+  the wrapped XMLHttpRequest.
 - **A start email** (2026-12-19, your decision). Once per session,
   when its first run has read the page and the event's config, the
   extension emails the game with its date and ground, the blocks by
@@ -1203,7 +1218,8 @@ Live sessions follow these rules:
 
 | File | Part | What it holds |
 |---|---|---|
-| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications` (for the desktop notice of a win), `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor and, since 2026-12-16, the waiting room clicker. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
+| `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications` (for the desktop notice of a win), `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor and, since 2026-12-16, the waiting room clicker. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring. Since 2026-12-19 it registers the config catcher for the game ticket pages |
+| `config_catcher.js` | Ticket page, the page's own script world | The config catcher: Chrome runs it in every game ticket page from the start of its load; it keeps a copy of the page's own config answer in a hidden element, `arsenal-extension-config`, and does nothing else |
 | `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the failure rule, the return, the bot check wait, and the endings. Read this file first |
 | `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (event config, search, the skip filter, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page and the background read of it, the banner with its Stop button, and the time limit of a step |
 | `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page of the ticketing site goes through, the waiting room's own gate for the monitor and the clicker, the start of each, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
@@ -1314,7 +1330,7 @@ measurements.
 |---|---|---|---|
 | Search, regular sale; sent by the ticket page, not by the extension | `GET EDP/Seats/AvailableRegular` with the event, the quantity, and whether the seats must be together | A list of areas; an empty list means no tickets | 262 ms |
 | Search, ticket exchange | `GET EDP/Seats/AvailableResale` with the same values | A list of areas, each with its price bands and free seats; an empty list means no tickets | 282 ms |
-| Event config; sent by the ticket page as it loads, and by the extension at the start of each run | `GET EDP/Event/Config/` and the event number, with the header `X-Requested-With: XMLHttpRequest`; opened directly in a tab it answers with an error | The event's settings; `Prices.Prices` lists each price with its band's code, `PriceCategory`, and name, `PriceCategoryDescription`; `Areas` gives each area's id, `Id`, and block number, `Name`; `Attraction.BlockInformation` gives each block number's full name, such as "42 Club Level" | Not measured |
+| Event config; sent by the ticket page as it loads, and caught there by the config catcher; the extension's own copy of it was refused with status 403 on 2026-12-19 | `GET EDP/Event/Config/` and the event number, with the header `X-Requested-With: XMLHttpRequest`; opened directly in a tab it answers with an error | The event's settings; `Prices.Prices` lists each price with its band's code, `PriceCategory`, and name, `PriceCategoryDescription`; `Areas` gives each area's id, `Id`, and block number, `Name`; `Attraction.BlockInformation` gives each block number's full name, such as "42 Club Level" | Not measured |
 | Lock | `POST EDP/BestAvailable/ResaleSeats` with the event, the quantity, the area, and the price band | `LockedSeats`, one entry for each seat now held for you | 333 ms |
 | Add to basket | `PUT EDP/BestAvailable/ResaleSeats` with the locked seats and their price class | Status 200 | 339 ms |
 | Basket count | `POST Checkout/Basket/ItemsCount` | The number of items in the basket | 232 ms |

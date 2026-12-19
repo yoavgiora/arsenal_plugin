@@ -20,6 +20,7 @@ const PAUSE_MS = 13 * 1000;         // the pause: from a check's answer to the n
 const REST_MS = 60 * 1000;          // the rest: after a failed check, and before a new run's first check (2026-12-17)
 const FAILURES_BEFORE_RELOAD = 3;   // failed checks in a run; the last one reloads the page, with no limit on reloads (2026-12-17)
 const SEARCH_TIMEOUT_MS = 60 * 1000; // a search not answered by then is given up: a failed check (2026-12-17)
+const CONFIG_WAIT_MS = 20 * 1000;   // a run waits this long for the page's own config answer (2026-12-19)
 const RETURNS_ALLOWED = 3;          // times in a return the home page opens the ticket page; after that it is waited out
 const STUCK_MS = 60 * 1000;         // the safety net: a return with no new page for this long asks for the ring (2026-12-17)
 const RING_UNLESS_BACK_MS = 4 * 60 * 1000; // a return's ended ring plays only if the ticket page is not back by then (2026-12-18)
@@ -221,11 +222,25 @@ async function startRun(session, documentId, howBack) {
   Object.assign(session.run, { user: page.user, game: page.game, when: page.when });
   await rememberSession(session);
   // The names of the game's blocks and price bands, for the start file's skip
-  // lines and the emails.
-  const config = await stepOfRun(session, "sendEventConfigRequest", () =>
-    inPage(session, "sendEventConfigRequest", session.eventId),
+  // lines and the emails, from the page's own config answer. A page that
+  // loaded before the extension has no copy of it: the run reloads the page
+  // once to get one, and a second page without one ends the session.
+  const config = await stepOfRun(session, "readEventConfig", () =>
+    inPage(session, "readEventConfig", session.eventId, CONFIG_WAIT_MS),
   );
   if (config.reload) return config;
+  if (config.value.missing) {
+    if (session.reloadedForConfig) {
+      throw new LoudStop(
+        `The ticket page's config answer was not caught within ${CONFIG_WAIT_MS / 1000} seconds of a reload. ` +
+          "Reload the extension and the ticket page, and start again.",
+      );
+    }
+    session.reloadedForConfig = true;
+    await showOnBanner(session, "Reloading the page once to read the game's blocks and prices.");
+    return { reload: true, forConfig: true };
+  }
+  session.reloadedForConfig = false;
   session.run.blocks = config.value.blocks;
   session.run.bands = config.value.bands;
   if (!session.startTold) {
@@ -577,6 +592,8 @@ function howTabCameBack(session, outcome) {
   } else if (session.tab.passedWaitingRoom) {
     Object.assign(totals, newTotals(totals.startedAt), { reentries: totals.reentries + 1 });
     howBack = `Back from the site's waiting room: re-entry ${totals.reentries}.`;
+  } else if (outcome.forConfig) {
+    howBack = "The page was reloaded to read the game's blocks and prices.";
   } else if (outcome.reload) {
     howBack = `The page was reloaded after ${FAILURES_BEFORE_RELOAD} failed checks.`;
   } else {
@@ -800,6 +817,8 @@ function newSession(tabId, page, { eventId, ticketCount, email, phone, skip }) {
     skippedTold: new Set(),
     // True once the start email has gone.
     startTold: false,
+    // True from a reload for a missing config copy until a run reads one.
+    reloadedForConfig: false,
     totals: newTotals(Date.now()),
     // The active run: its page, its failed checks, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.
