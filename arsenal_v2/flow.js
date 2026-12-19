@@ -58,7 +58,8 @@ async function toolbarClicked(tabId) {
 // and starts its first run when the return brings the game's ticket page
 // (2026-12-16). Throws, with the reason the window shows, when the session
 // cannot start.
-async function startFromFile(tabId, { eventId, ticketCount, email, phone }) {
+async function startFromFile(tabId, form) {
+  const { eventId } = form;
   if (sessions.has(tabId)) {
     throw new Error("A session is already active in this tab.");
   }
@@ -70,13 +71,13 @@ async function startFromFile(tabId, { eventId, ticketCount, email, phone }) {
     }
     // The game is kept for the whole session, so a return always goes back
     // to it. The session runs on after this answer has been sent.
-    void runSessionToTheEnd(newSession(tabId, page, ticketCount, email, phone, eventId));
+    void runSessionToTheEnd(newSession(tabId, page, form));
     return;
   }
   if (host !== WAITING_ROOM_HOST) {
     throw new Error("The tab is no longer on the game's ticket page or in the waiting room.");
   }
-  const session = newSession(tabId, page, ticketCount, email, phone, eventId);
+  const session = newSession(tabId, page, form);
   session.startsInWaitingRoom = true;
   session.tab.runDocumentId = null;                    // no run yet
   session.tab.loads.push({ url: page.url, documentId: page.documentId }); // the waiting room page is the return's first page
@@ -167,6 +168,11 @@ async function searchUntilTickets(session, documentId, howBack) {
       if (await restOrReloadAfterFailure(session, answer)) return { reload: true };
       continue;
     }
+    if (answer.filtered) {
+      await tellYouTicketsWereSkipped(session, answer.filtered);
+      await waitInRun(session, PAUSE_MS, answer.waitFrom);
+      continue;
+    }
     if (answer.lost) {
       await showOnBanner(session, "Someone else took the seats first. Searching again.");
       await waitInRun(session, PAUSE_MS, answer.waitFrom);
@@ -189,7 +195,7 @@ async function searchUntilTickets(session, documentId, howBack) {
 // { reload } when its page steps timed out three times, or { won } when a
 // check given up in the run before put the tickets in the basket after all.
 async function startRun(session, documentId, howBack) {
-  session.run = { documentId, failures: 0, checkGivenUp: false, basketBefore: null, user: null, game: null };
+  session.run = { documentId, failures: 0, checkGivenUp: false, basketBefore: null, user: null, game: null, bands: null };
   session.tab.runDocumentId = documentId;
   session.tab.leftRunPage = null;
   showOnToolbarIcon(session.tabId, TOOLBAR.searching); // "ON" on the toolbar icon while the run lasts
@@ -214,6 +220,12 @@ async function startRun(session, documentId, howBack) {
   }
   Object.assign(session.run, { user: page.user, game: page.game });
   await rememberSession(session);
+  // The names of the game's price bands, for the start file's skip lines.
+  const config = await stepOfRun(session, "sendEventConfigRequest", () =>
+    inPage(session, "sendEventConfigRequest", session.eventId),
+  );
+  if (config.reload) return config;
+  session.run.bands = config.value;
 
   if (howBack) {
     // The ticket page sends its own search as it loads, and a return most
@@ -280,6 +292,8 @@ async function checkAndTakeTickets(session) {
       check: totals.checks + 1,
       basketBefore: session.run.basketBefore,
       searchTimeoutMs: SEARCH_TIMEOUT_MS,
+      bands: session.run.bands,
+      skip: session.skip,
     });
   } catch (error) {
     // A check the page gave no answer to within STEP_LIMIT_MS is a failed
@@ -566,6 +580,39 @@ function howTabCameBack(session, outcome) {
   return howBack;
 }
 
+// ======================================================= skipped tickets
+
+// A check listed tickets only in price bands the start file skips: nothing
+// was locked. The banner says so at every such check, and the email "Not
+// adding ticket to basket" goes once for each block and band in the session,
+// with no call and no ring (2026-12-19, your decision). A block and band is
+// counted as told only once its email has gone, so an email that failed is
+// tried again at the next check that lists it.
+async function tellYouTicketsWereSkipped(session, skipped) {
+  const where = (listing) => `${listing.block}, ${listing.band}`;
+  const listed = [...new Set(skipped.map(where))];
+  await showOnBanner(session, `Tickets listed only in skipped bands: ${listed.join("; ")}. Searching again.`);
+  const fresh = listed.filter((listing) => !session.skippedTold.has(listing));
+  if (fresh.length === 0) {
+    return;
+  }
+  const tickets = session.ticketCount === 1 ? "1 ticket" : `${session.ticketCount} tickets together`;
+  const mail = await sendEmail(
+    session.email,
+    `Not adding ticket to basket: ${session.run.user}`,
+    `Not adding ticket to basket. The site listed ${tickets} for ${session.run.game}, ` +
+      `but only in price bands the start file skips (skip: ${session.skip.join(", ")}):\n\n` +
+      fresh.map((listing) => `- ${listing}`).join("\n") +
+      "\n\nNothing was locked or put in the basket. The search goes on.",
+  );
+  if (!mail.ok) {
+    console.error(`Arsenal extension: the skipped-tickets email could not be sent: ${mail.error}`);
+    await showOnBanner(session, `Tickets listed only in skipped bands. The email about them could not be sent: ${mail.error}`);
+    return;
+  }
+  fresh.forEach((listing) => session.skippedTold.add(listing));
+}
+
 // ============================================================ the endings
 
 // Tickets are in the basket. The session ends here, before anything else, so
@@ -657,16 +704,21 @@ async function endWithoutTickets(session, error) {
 
 // ================================================================== small parts
 
-// A session holds the start file's game, ticket count, email, and phone, and
-// the monitor's totals.
+// A session holds the start file's game, ticket count, email, phone, and skip
+// lines, and the monitor's totals.
 // `phone` is null when you gave no number to call.
-function newSession(tabId, page, ticketCount, email, phone, eventId) {
+function newSession(tabId, page, { eventId, ticketCount, email, phone, skip }) {
   return {
     tabId,
     ticketCount,
     email,
     phone,
     eventId,
+    // The start of each price band name never taken, as "Club Level".
+    skip,
+    // The blocks and bands already told about in a "Not adding ticket to
+    // basket" email, as "block 43, Club Level Tier 2".
+    skippedTold: new Set(),
     totals: newTotals(Date.now()),
     // The active run: its page, its failed checks, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.

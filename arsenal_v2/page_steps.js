@@ -28,6 +28,7 @@
 
   const steps = {
     readTicketPage,
+    sendEventConfigRequest,
     sendSearchLockAndBasketRequests,
     sendBasketCountRequest,
     sendBasketTimerRequest,
@@ -150,6 +151,24 @@
     return name || `Game ${location.pathname.match(/\/EDP\/Event\/Index\/(\d+)/)?.[1] ?? "unknown"}`;
   }
 
+  // The name of each price band of the game, by its code, from the event's
+  // config, the answer the page itself asks for as it loads: { "180": "Club
+  // Level Tier 2", ... }. The search answer names a band by its code alone.
+  // An answer with no price list ends the session: without the names the
+  // filter cannot tell which listings to skip.
+  async function sendEventConfigRequest(eventId) {
+    const answer = await siteRequest("GET", `/EDP/Event/Config/${eventId}`);
+    const prices = answer.json?.Prices?.Prices;
+    if (!Array.isArray(prices) || prices.length === 0) {
+      throw stopRun(`The event's config named no price bands: ${answerStart(answer.text)}`);
+    }
+    const bands = {};
+    for (const price of prices) {
+      bands[String(price.PriceCategory)] = String(price.PriceCategoryDescription ?? "").trim();
+    }
+    return bands;
+  }
+
   // ------------------------------------------------ search, lock, basket
 
   // One check, and when it lists tickets, the whole taking of them: lock,
@@ -162,6 +181,7 @@
   //   { failed: kind, detail, waitFromMsAgo }     a failed check, one of FAILED_CHECK below
   //   { noTickets: true, answeredInMs, toggle, waitFromMsAgo }
   //   { lost: true, waitFromMsAgo }               tickets were listed, someone else locked them first
+  //   { filtered: [{ block, band }], waitFromMsAgo }  every listing was in a band the start file skips
   //   { won: true }                               the basket count rose by the tickets wanted
   // and, from `run` alone, while a check given up earlier was still running:
   //   { earlierCheckEnded: true, waitFromMsAgo }  it ended within this check's limit without tickets
@@ -175,7 +195,7 @@
   // so that the flow counts it in the run (R8, 2026-12-17). A failure of the
   // lock or basket requests is thrown with `counted`: "accepted", as the
   // search listed areas, so the totals count it as the page flow did.
-  async function sendSearchLockAndBasketRequests({ eventId, ticketCount, check, basketBefore, searchTimeoutMs }) {
+  async function sendSearchLockAndBasketRequests({ eventId, ticketCount, check, basketBefore, searchTimeoutMs, bands, skip }) {
     // The page does not search the exchange while its toggle is off, and the
     // run does not go behind the page's back.
     const toggle = readExchangeToggle();
@@ -214,10 +234,18 @@
         return { noTickets: true, answeredInMs, toggle, waitFromMsAgo: msAgo(answeredAt) };
       }
 
-      // Tickets are listed: lock, basket, and basket count follow at once.
+      // Tickets are listed. Bands the start file skips are never locked; when
+      // nothing else is listed, the flow tells you what was skipped.
+      const { wanted, skipped } = filterListings(answer.json, bands, skip);
+      if (wanted.length === 0) {
+        console.log(`Arsenal extension: check ${check} listed only skipped bands: ${JSON.stringify(skipped)}`);
+        return { filtered: skipped, waitFromMsAgo: msAgo(answeredAt) };
+      }
+
+      // Lock, basket, and basket count follow at once.
       showBanner({ message: `Tickets listed at check ${check}. Taking them.` });
       const foundAt = performance.now();
-      const locked = await sendLockRequests(eventId, ticketCount, answer.json);
+      const locked = await sendLockRequests(eventId, ticketCount, wanted);
       if (locked === null) {
         return { lost: true, waitFromMsAgo: 0 }; // the pause counts from the end of the locks
       }
@@ -233,6 +261,40 @@
       }
       throw error;
     }
+  }
+
+  // Splits the listed areas into the ones whose price bands may be taken, with
+  // only those bands, and the { block, band } of each band skipped. A band is
+  // skipped when its name starts with a `skip` entry, case aside (2026-12-19,
+  // your decision); a band the config does not name is skipped too, since it
+  // cannot be told apart from one you skip. The block is the area's label on
+  // the page's seat map.
+  function filterListings(areas, bands, skip) {
+    const skips = skip.map((name) => name.toLowerCase());
+    const wanted = [];
+    const skipped = [];
+    for (const area of areas) {
+      const kept = [];
+      for (const band of area.PriceBands ?? []) {
+        const name = bands[String(band.PriceBandCode)];
+        if (name && !skips.some((prefix) => name.toLowerCase().startsWith(prefix))) {
+          kept.push(band);
+        } else {
+          skipped.push({ block: blockOf(area.AreaId), band: name || `price band ${band.PriceBandCode}, not in the event's price list` });
+        }
+      }
+      if (kept.length > 0) {
+        wanted.push({ ...area, PriceBands: kept });
+      }
+    }
+    return { wanted, skipped };
+  }
+
+  // The block an area is, as the page's seat map labels it, such as "43";
+  // the area's id when the map does not show it.
+  function blockOf(areaId) {
+    const label = document.getElementById(`s_${areaId}`)?.textContent?.trim();
+    return label ? `block ${label}` : `area ${areaId}`;
   }
 
   // The ways a search fails, as a failed check names them; flow.js counts each

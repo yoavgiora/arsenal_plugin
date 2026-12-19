@@ -182,7 +182,7 @@ async function openStartWindow(tabId) {
 }
 
 // The start window checks the start file; the service worker checks it again.
-function checkedStartForm({ eventId, ticketCount, email, phone }) {
+function checkedStartForm({ eventId, ticketCount, email, phone, skip }) {
   if (!Number.isInteger(eventId) || eventId <= 0) {
     throw new Error("The game number must be a whole number above 0.");
   }
@@ -195,8 +195,11 @@ function checkedStartForm({ eventId, ticketCount, email, phone }) {
   if (phone !== null && (typeof phone !== "string" || !PHONE_PATTERN.test(phone))) {
     throw new Error("The phone number is not valid.");
   }
+  if (!Array.isArray(skip) || !skip.every((band) => typeof band === "string" && band.trim() !== "")) {
+    throw new Error("The price bands to skip are not valid.");
+  }
   checkCallSetUp(phone);
-  return { eventId, ticketCount, email, phone };
+  return { eventId, ticketCount, email, phone, skip };
 }
 
 // ------------------------------------------------------- the toolbar icon

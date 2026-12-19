@@ -100,9 +100,21 @@ searches on.
   20 seconds while it is searching or waiting for you, so that Chrome
   does not stop the service worker for being idle.
 - **Start file**: a text file on your machine that holds a session's
-  game number, ticket count, email address, and number to call, one
-  `name: value` line each (2026-12-19). `start_file.example.txt` shows
-  the lines.
+  game number, ticket count, email address, number to call, and skip
+  lines, one `name: value` line each (2026-12-19).
+  `start_file.example.txt` shows the lines.
+- **Price band**: the site's grouping of seats by price, such as "Club
+  Level Tier 2" or "Lower Tier 1". The search answer gives each band
+  by its code alone; the event's config names it.
+- **Skip line**: a `skip:` line of the start file, such as `skip: Club
+  Level`. A price band whose name starts with it is never locked or
+  put in the basket (2026-12-19).
+- **Skipped listing**: a check whose search listed tickets only in
+  skipped price bands. Nothing is locked; the banner says so, and the
+  skipped email goes out.
+- **Skipped email**: the email "Not adding ticket to basket", which
+  names the blocks and price bands skipped, once for each block and
+  band in a session. No call goes with it.
 - **Start window**: a small window of the extension's own, which opens
   when you click the toolbar icon on the game's ticket page or in the
   waiting room. Its one field is the start file, picked from your
@@ -410,8 +422,8 @@ fails, the banner says so, and the basket is unaffected.
 
 | Part of a run | Calls | Grows with |
 |---|---|---|
-| Start | 1 basket count | Nothing, fixed |
-| Search loop | 1 search for each check; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
+| Start | 1 event config, 1 basket count | Nothing, fixed |
+| Search loop | 1 search for each check, and 1 skipped email for each new block and price band skipped; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
 | Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer, 1 load of the basket page in the background | The number of areas someone else took first |
 | End with tickets | 1 email request and, with a number, 1 call request, each sent again up to twice when it fails in transit | Nothing, fixed |
 | Reload and restart | 1 reload of the ticket page, then a resume | The runs that reach their third failed check; no limit |
@@ -449,7 +461,8 @@ site answers the one before it.
 2. **Search.** The service worker loads the page steps into the ticket
    page, shows the banner, and verifies the exchange toggle: when the
    toggle is off, the run ends at once and tells you to turn it on. It
-   reads the basket count, then sends one check: a search of the ticket
+   reads the event's config, for the names of the price bands, and the
+   basket count, then sends one check: a search of the ticket
    exchange for the wanted quantity, and for seats together when the
    quantity is two.
 3. **Pause.** When the answer is empty, the service worker waits the
@@ -458,8 +471,12 @@ site answers the one before it.
    and both sides measure on a monotonic clock. This is the search loop, and it has no limit on the number of
    checks.
 4. **Lock seats.** When the ticket exchange lists tickets, the page
-   steps ask the site at once to lock seats in the first listed area, in
-   the same call as the search. If the answer does not hold the wanted
+   steps first drop every price band a skip line names. When nothing
+   is left, nothing is locked: the banner names the blocks and bands
+   skipped, the skipped email goes out for any not yet told, and the
+   run returns to the pause. Otherwise the page steps ask the site at
+   once to lock seats in the first area left, in the same call as the
+   search. If the answer does not hold the wanted
    number of seats, someone else was first: the page steps release any
    partial lock and try the next listed area, and the run returns to
    the search loop when none is left.
@@ -522,6 +539,7 @@ loading an address in the tab:
 
 | Step | Request or address loaded |
 |---|---|
+| Event config (`sendEventConfigRequest`) | `GET EDP/Event/Config/` and the event number: the event's settings, the page's own first request; its price list names each price band by its code |
 | Search (`sendSearchRequest`) | `GET EDP/Seats/AvailableResale`: which areas have ticket exchange seats for the event, the quantity, and whether they must be together |
 | Lock (`sendLockRequests`) | `POST EDP/BestAvailable/ResaleSeats`: hold that many seats in this area and price band for you |
 | Add to basket (`sendBasketRequest`) | `PUT EDP/BestAvailable/ResaleSeats`: put the held seats in the basket at this price class |
@@ -766,6 +784,24 @@ The design rests on these decisions:
   A session
   that ends without tickets sends nothing: the ended ring and the red
   banner tell you.
+- **Skip price bands, and say so** (2026-12-19, your decision). The
+  start file's skip lines name the price bands never taken, by the
+  start of their names: `skip: Club Level` skips Club Level Tier 1, 2
+  and 3 and Club Level+. A filter of what to skip, not what to take,
+  so a band the site adds later is taken unless skipped. A band the
+  event's config does not name is skipped too, since the extension
+  cannot tell it from one you skip. When a check lists only skipped
+  bands, nothing is locked and the skipped email goes out: its subject
+  is "Not adding ticket to basket" and the signed-in user, and it names
+  each block and band, once per block and band in the session, with no
+  call. An email that could not be sent is tried again at the next
+  check that lists the same tickets, and the banner says it failed. The
+  block is the area's label on the page's seat map, such as "block
+  43"; the search answer gives only the area's id. The config holds
+  face values, not resale prices, so a band is chosen by name, not by
+  price. The win email and call still read the block, row, seat and
+  price from the basket page, which is the only place that names
+  them.
 - **The banner carries a monitor** (2026-12-13, your request). Its
   first line shows the time the session has been active and the number
   of re-entries (added 2026-12-15). Its second line shows, since the
@@ -1132,7 +1168,7 @@ Live sessions follow these rules:
 |---|---|---|
 | `manifest.json` | Extension definition | Name, toolbar icon, the `activeTab`, `scripting`, `notifications` (for the desktop notice of a win), `storage`, `offscreen`, and `webNavigation` permissions, and the site permissions for `script.google.com`, `www.eticketing.co.uk`, and, since 2026-12-16, `hd-queue.eticketing.co.uk` for the waiting room monitor and, since 2026-12-16, the waiting room clicker. The `alarms` permission was dropped on 2026-12-16 with the alarm that repeated the rejoin ring |
 | `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the failure rule, the return, the bot check wait, and the endings. Read this file first |
-| `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page and the background read of it, the banner with its Stop button, and the time limit of a step |
+| `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (event config, search, the skip filter, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page and the background read of it, the banner with its Stop button, and the time limit of a step |
 | `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page of the ticketing site goes through, the waiting room's own gate for the monitor and the clicker, the start of each, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
 | `background.js` | Service worker | The plumbing: the toolbar icon's event, opening the start window and checking its answer again, the desktop notice of a win, the rings, the email request, the call request, the keep-awake, the note of a running session in storage, and the report of a lost session |
 | `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the two rings |
@@ -1168,8 +1204,9 @@ and any order. Blank lines and lines starting with `#` are passed over.
 | `tickets:` | `1` or `2` | The same |
 | `email:` | An address of the form `name@domain.tld` | The same |
 | `phone:` | Blank or missing for no call, or `+` and 8 to 15 digits; spaces, dashes and brackets are dropped | The same; a number without a Twilio key in `config.js` is refused by the service worker |
+| `skip:` | The start of a price band's name, such as `Club Level`; case does not matter. Any number of lines, none for no filter | The window says what to fix when it is blank |
 
-Any other line, or a name given twice, is refused the same way. Once
+Any other line, or a name other than `skip` given twice, is refused the same way. Once
 the file is picked, the window shows its values, and OK starts the
 session. Cancel closes the window and starts nothing. When the service
 worker refuses the start, because the tab is on another game's ticket
@@ -1240,6 +1277,7 @@ measurements.
 |---|---|---|---|
 | Search, regular sale; sent by the ticket page, not by the extension | `GET EDP/Seats/AvailableRegular` with the event, the quantity, and whether the seats must be together | A list of areas; an empty list means no tickets | 262 ms |
 | Search, ticket exchange | `GET EDP/Seats/AvailableResale` with the same values | A list of areas, each with its price bands and free seats; an empty list means no tickets | 282 ms |
+| Event config; sent by the ticket page as it loads, and by the extension at the start of each run | `GET EDP/Event/Config/` and the event number, with the header `X-Requested-With: XMLHttpRequest`; opened directly in a tab it answers with an error | The event's settings; `Prices.Prices` lists each price with its band's code, `PriceCategory`, and name, `PriceCategoryDescription` | Not measured |
 | Lock | `POST EDP/BestAvailable/ResaleSeats` with the event, the quantity, the area, and the price band | `LockedSeats`, one entry for each seat now held for you | 333 ms |
 | Add to basket | `PUT EDP/BestAvailable/ResaleSeats` with the locked seats and their price class | Status 200 | 339 ms |
 | Basket count | `POST Checkout/Basket/ItemsCount` | The number of items in the basket | 232 ms |

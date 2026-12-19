@@ -2,7 +2,8 @@
 // when you click the toolbar icon on the game's ticket page or in the site's
 // waiting room, where the extension shows nothing (R7). The start file is a
 // text file on your machine that holds the session's game, ticket count,
-// email address, and number to call (2026-12-19, your decision);
+// email address, number to call, and the price bands to skip (2026-12-19,
+// your decisions);
 // start_file.example.txt shows its lines. The service worker opens this
 // window with the tab's number in its address (start.html?tab=7). Picking the
 // file shows what it holds, or why it cannot be used; OK sends it to the
@@ -36,7 +37,8 @@ field("file").addEventListener("change", async () => {
   field("summary").textContent =
     `Game ${form.eventId}, ${form.ticketCount === 1 ? "1 ticket" : "2 tickets together"}.\n` +
     `Emails to ${form.email}.\n` +
-    (form.phone ? `Calls ${form.phone} on a win.` : "No call on a win.");
+    (form.phone ? `Calls ${form.phone} on a win.` : "No call on a win.") +
+    (form.skip.length ? `\nSkips price bands starting with: ${form.skip.join(", ")}.` : "\nSkips no price band.");
   field("ok").disabled = false;
   field("ok").focus();
 });
@@ -61,29 +63,41 @@ field("form").addEventListener("submit", async (event) => {
 });
 
 // The start file's lines, "name: value", one per line, for the names game,
-// tickets, email, and phone; blank lines and lines starting with # are
-// passed over. Returns { eventId, ticketCount, email, phone } or { error }.
-// A blank or missing phone is null: no call.
+// tickets, email, phone, and skip; blank lines and lines starting with # are
+// passed over. Each name is given once, except skip, which may be given on
+// any number of lines, one price band name start each. Returns { eventId,
+// ticketCount, email, phone, skip } or { error }. A blank or missing phone is
+// null: no call.
 function readStartFile(text) {
   const values = {};
+  const skip = [];
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) continue;
     const match = line.match(/^(\w+)\s*:\s*(.*)$/);
     const name = match?.[1].toLowerCase();
-    if (!match || !["game", "tickets", "email", "phone"].includes(name)) {
-      return { error: `Line ${index + 1} of the file is not "game:", "tickets:", "email:" or "phone:" followed by its value: ${line}` };
+    if (!match || !["game", "tickets", "email", "phone", "skip"].includes(name)) {
+      return { error: `Line ${index + 1} of the file is not "game:", "tickets:", "email:", "phone:" or "skip:" followed by its value: ${line}` };
+    }
+    if (name === "skip") {
+      const band = match[2].trim().replace(/\s+/g, " ");
+      if (band === "") {
+        return { error: `Line ${index + 1} of the file has "skip:" with no price band name after it.` };
+      }
+      skip.push(band);
+      continue;
     }
     if (name in values) {
       return { error: `The file gives "${name}" twice.` };
     }
     values[name] = match[2].trim();
   }
-  return readStartForm(values.game ?? "", values.tickets ?? "", values.email ?? "", values.phone ?? "");
+  const form = readStartForm(values.game ?? "", values.tickets ?? "", values.email ?? "", values.phone ?? "");
+  return form.error ? form : { ...form, skip };
 }
 
-// The start file's values, checked: { eventId, ticketCount, email, phone } or
-// { error }.
+// The start file's single values, checked: { eventId, ticketCount, email,
+// phone } or { error }.
 function readStartForm(game, count, email, phone) {
   if (!/^\d+$/.test(game) || Number(game) <= 0) {
     return { error: 'The file needs "game:" with the game number: the number at the end of the game\'s ticket page address.' };
