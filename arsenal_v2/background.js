@@ -1,11 +1,11 @@
-// The service worker's plumbing: the toolbar icon, the prompts, the rings,
+// The service worker's plumbing: the toolbar icon, the start window, the rings,
 // the desktop notice of a win, the email request, the phone call, keep-awake,
 // and storage. The story of a session is in flow.js; following the tab is in
 // tab.js.
 //
-// APPS_SCRIPT_URL, SHARED_SECRET, DEFAULT_EMAIL, the TWILIO_ settings, and
-// DEFAULT_PHONE come from config.js, which git ignores. A missing config.js stops the service worker from loading, by
-// design.
+// APPS_SCRIPT_URL, SHARED_SECRET, and the TWILIO_ settings come from
+// config.js, which git ignores. A missing config.js stops the service worker
+// from loading, by design.
 importScripts("config.js", "waiting_room_monitor.js", "waiting_room_clicker.js", "tab.js", "flow.js");
 
 // How many times the email request is sent when it fails in transit.
@@ -33,8 +33,8 @@ const SESSION_PREFIX = "arsenal-session:";
 // How often the service worker makes a cheap extension call while a session
 // runs, to stay awake (Chrome stops an idle worker after 30 seconds).
 const KEEP_AWAKE_MS = 20 * 1000;
-// The extension's own page that asks for the game when you start in the
-// waiting room, where nothing may be shown in the site's page.
+// The extension's own page that asks for the start file, the file that holds
+// the session's game, ticket count, email address, and number to call.
 const START_WINDOW_PAGE = "start.html";
 
 // ------------------------------------------------------------ events
@@ -68,10 +68,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: true });
     return false;
   }
-  if (message.action === "startFromWaitingRoom" && sender.url?.startsWith(chrome.runtime.getURL(START_WINDOW_PAGE))) {
+  if (message.action === "start" && sender.url?.startsWith(chrome.runtime.getURL(START_WINDOW_PAGE))) {
     // The window stays open until the answer, and shows a refusal.
     lostSessionsReported
-      .then(() => startFromWaitingRoom(message.tabId, checkedStartForm(message)))
+      .then(() => startFromFile(message.tabId, checkedStartForm(message)))
       .then(
         () => sendResponse({ ok: true }),
         (error) => sendResponse({ ok: false, error: error?.message ?? String(error) }),
@@ -158,74 +158,7 @@ async function reportLostSessions() {
   }
 }
 
-// ---------------------------------------------------------------- prompts
-
-// The first prompt: how many tickets, 1 or 2. Null when cancelled or invalid.
-// `page` is the ticket site page you clicked on; the prompt opens only there.
-async function askTicketCount(tabId, page) {
-  const [promptInjection] = await injectIntoTicketSite(tabId, page, {
-    func: () => {
-      const input = window.prompt("How many tickets? Enter 1 or 2:", "2");
-      if (input === null) {
-        return null;
-      }
-      const value = input.trim();
-      if (value === "1" || value === "2") {
-        return Number(value);
-      }
-      window.alert("Arsenal extension: please enter 1 or 2.");
-      return null;
-    },
-  });
-  const ticketCount = promptInjection?.result;
-  return ticketCount === 1 || ticketCount === 2 ? ticketCount : null;
-}
-
-// The second prompt: the address that receives the email. Null when cancelled
-// or invalid.
-async function askEmail(tabId, page) {
-  const [emailInjection] = await injectIntoTicketSite(tabId, page, {
-    args: [DEFAULT_EMAIL],
-    func: (defaultEmail) => {
-      const input = window.prompt("Send the session emails to:", defaultEmail);
-      if (input === null) {
-        return null;
-      }
-      const value = input.trim();
-      if (!value.includes("@")) {
-        window.alert("Arsenal extension: please enter a valid email address.");
-        return null;
-      }
-      return value;
-    },
-  });
-  return emailInjection?.result || null;
-}
-
-// The third prompt: the number called when tickets are in the basket.
-// { phone } with null for a blank answer, which means no call; null when
-// cancelled or invalid.
-async function askPhone(tabId, page) {
-  const [phoneInjection] = await injectIntoTicketSite(tabId, page, {
-    args: [DEFAULT_PHONE, PHONE_PATTERN.source],
-    func: (defaultPhone, pattern) => {
-      const input = window.prompt("Call this number when tickets are in the basket (blank for no call):", defaultPhone);
-      if (input === null) {
-        return null;
-      }
-      const value = input.replace(/[\s()-]/g, "");
-      if (value === "") {
-        return { phone: null };
-      }
-      if (!new RegExp(pattern).test(value)) {
-        window.alert("Arsenal extension: please enter the number with its country code, as +447700900123.");
-        return null;
-      }
-      return { phone: value };
-    },
-  });
-  return phoneInjection?.result ?? null;
-}
+// ---------------------------------------------------------------- the start
 
 // Refuses a number to call when config.js has no Twilio account to call from.
 function checkCallSetUp(phone) {
@@ -236,29 +169,19 @@ function checkCallSetUp(phone) {
 
 // ------------------------------------------------------- the start window
 
-// Opens the start window for a tab in the waiting room. The game number is
-// prefilled from the waiting room's address, whose `t` parameter holds the
-// address the site returns you to, such as the game's ticket page.
-async function openStartWindow(tabId, page) {
-  let game = "";
-  try {
-    const returnTo = new URL(page.url).searchParams.get("t");
-    const eventId = returnTo ? eventIdOf(returnTo) : NaN;
-    game = eventId > 0 ? String(eventId) : "";
-  } catch (error) {
-    game = "";
-  }
-  const query = new URLSearchParams({ tab: String(tabId), game, email: DEFAULT_EMAIL, phone: DEFAULT_PHONE });
+// Opens the start window for a tab on the ticket page or in the waiting room.
+async function openStartWindow(tabId) {
+  const query = new URLSearchParams({ tab: String(tabId) });
   await chrome.windows.create({
     url: chrome.runtime.getURL(`${START_WINDOW_PAGE}?${query}`),
     type: "popup",
     width: 440,
-    height: 470,
+    height: 360,
     focused: true,
   });
 }
 
-// The start window checks its form; the service worker checks it again.
+// The start window checks the start file; the service worker checks it again.
 function checkedStartForm({ eventId, ticketCount, email, phone }) {
   if (!Number.isInteger(eventId) || eventId <= 0) {
     throw new Error("The game number must be a whole number above 0.");

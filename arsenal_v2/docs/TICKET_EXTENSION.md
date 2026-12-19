@@ -30,10 +30,6 @@ searches on.
 - **Run**: everything the extension does in one load of the ticket
   page, from one start until it stops or the tab leaves the page. A
   click of the toolbar icon starts a run.
-- **Prompts**: the three browser dialogs that open at the start of a
-  run. The first asks how many tickets, 1 or 2. The second asks which
-  address receives the email. The third, since 2026-12-18, asks which
-  number the win call rings; a blank answer means no call.
 - **Pair**: two tickets in seats next to each other. A pair is what
   you want today.
 - **Regular sale**: tickets the club sells directly. The extension
@@ -86,8 +82,8 @@ searches on.
   refuses every search and sends the tab back to the waiting room.
 - **Service worker**: the part of a Chrome extension that runs in the
   background, outside any page. Here it runs everything the extension
-  does, from your click on the toolbar icon to the end: it shows the
-  prompts, calls the page steps one after the other,
+  does, from your click on the toolbar icon to the end: it opens the
+  start window, calls the page steps one after the other,
   waits the pause, follows the pages the tab loads, starts new runs,
   plays the rings, raises the desktop notice of a win, and sends the
   email request.
@@ -103,12 +99,16 @@ searches on.
 - **Keep-awake**: a cheap call the service worker makes to Chrome every
   20 seconds while it is searching or waiting for you, so that Chrome
   does not stop the service worker for being idle.
+- **Start file**: a text file on your machine that holds a session's
+  game number, ticket count, email address, and number to call, one
+  `name: value` line each (2026-12-19). `start_file.example.txt` shows
+  the lines.
 - **Start window**: a small window of the extension's own, which opens
-  when you click the toolbar icon while the tab is in the waiting room.
-  It asks for the game number, the ticket count, and the email address
-  in a window of its own, because a prompt in the waiting room's page
-  would stop that page's own scripts. The game number is prefilled from
-  the waiting room's address.
+  when you click the toolbar icon on the game's ticket page or in the
+  waiting room. Its one field is the start file, picked from your
+  machine; it shows what the file holds before you press OK. It is a
+  window of its own because a prompt in the waiting room's page would
+  stop that page's own scripts.
 - **Session**: everything between your click on the toolbar icon and
   the end of the search, over as many runs as it takes. The service
   worker keeps the session's ticket count, email address, game, and
@@ -141,7 +141,7 @@ searches on.
 - **Reload and restart**: what a run does at its third failed check:
   the service worker reloads the ticket page and, when the page has
   loaded again, starts a new run with the ticket count and email
-  address from the prompts. Reloads have no limit (2026-12-17).
+  address from the start file. Reloads have no limit (2026-12-17).
 - **Bump**: the tab leaving the ticket page during a run, other than to
   the basket at the end. The site moves it, most often to the waiting
   room when your entry is over, or a reload and restart lands there. A
@@ -152,8 +152,8 @@ searches on.
   its home page.
 - **Resume**: the new run the service worker starts when the ticket
   page has loaded again after a reload and restart or a return, with
-  the session's ticket count, email address, and totals. No prompts
-  open.
+  the session's ticket count, email address, and totals. No start
+  window opens.
 - **Re-entry**: a resume after the tab passed through the waiting
   room. A re-entry starts every count of the monitor and the email
   from zero, except the re-entries themselves and the time active
@@ -207,7 +207,7 @@ searches on.
 - **Shared secret**: a fixed string that the extension sends with
   every request to the email web app.
 - **Win call**: a phone call that Twilio places, when tickets are in
-  the basket, to the number from the prompts or the start window. When
+  the basket, to the number in the start file. When
   you answer, a voice says the win message three times (2026-12-18).
   A Twilio trial account refuses words sent with the call and plays
   no address outside Twilio, so until the account is paid the call
@@ -349,7 +349,7 @@ was answered on 2026-12-16 and P11 on 2026-12-15.
 - **R10. A session survives the waiting room.** After a bump, the
   extension brings the tab back to the game's ticket page and resumes
   with the session's ticket count, email address, and totals, without
-  prompts. Every step of the return waits on a page of the tab
+  asking again. Every step of the return waits on a page of the tab
   finishing its load, not on a timer. A page the return does not know
   is passed over, and a tab stuck on one for 60 seconds asks for the
   ring, which plays only if the ticket page is not back 4 minutes
@@ -438,13 +438,13 @@ carries your sign-in and comes from the page you opened. Read
 A run goes through these stages. Each stage starts when the ticketing
 site answers the one before it.
 
-1. **Prompts.** The service worker asks for the ticket count, the
-   email address, and the number to call in the active tab. A cancelled or invalid answer ends
-   the run before anything is sent. The event number is read from the
-   ticket page's address at this click and kept for the whole session.
-   When you click the icon in the waiting room, the start window asks
-   for the event number as well, and the session begins with the
-   return: the waiting room clicker clicks **Join waiting Room**, and stage 2
+1. **Start file.** The service worker opens the start window, and you
+   pick the start file: the game number, the ticket count, the email
+   address, and the number to call. Cancel, or a file that cannot be
+   used, starts nothing. The game number is kept for the whole session.
+   On the ticket page it must be that page's game, or the start is
+   refused. In the waiting room the session begins with the return:
+   the waiting room clicker clicks **Join waiting Room**, and stage 2
    starts when the return brings the game's ticket page.
 2. **Search.** The service worker loads the page steps into the ticket
    page, shows the banner, and verifies the exchange toggle: when the
@@ -533,11 +533,10 @@ loading an address in the tab:
 | Reload and restart (`reloadTicketPage`) | The ticket page, reloaded by Chrome, at the third failed check of a run |
 | Open the basket page (`openBasketPage`) | `https://www.eticketing.co.uk/arsenal/Checkout/Basket`, loaded by the page itself once tickets are in the basket and the email is sent; by Chrome when the page is gone |
 
-Because the event number comes from the page you started on, a return
-always goes back to that game, not to whichever game the home page
-lists first. Your clicks are the toolbar icon and the three prompts at
-the start, or the toolbar icon and the start window's OK in the
-waiting room, Stop on the banner, and a captcha. The extension's own
+Because the event number comes from the start file, a return always
+goes back to that game, not to whichever game the home page lists
+first. Your clicks are the toolbar icon, the start file and OK in the
+start window, Stop on the banner, and a captcha. The extension's own
 clicks are in the waiting room alone: the waiting room clicker clicks
 **Join waiting Room**, **Yes, I'm here** and **Yes, please** each time
 one appears.
@@ -677,8 +676,8 @@ The design rests on these decisions:
   (`pointer-events: none`), and changes, clicks, focuses, or fills
   nothing of the page. It goes through the waiting room's own gate,
   `injectIntoWaitingRoom` in `tab.js`, which runs only the monitor
-  and the waiting room clicker; the page steps, the prompts, and
-  every request stay on the ticketing site. The risk:
+  and the waiting room clicker; the page steps and every request stay
+  on the ticketing site. The risk:
   Queue-it's bot check may treat a page that holds an extension's
   element as less likely to be a person, and ask for more captchas or
   block the visit. Removing the monitor call in
@@ -760,9 +759,9 @@ The design rests on these decisions:
   reloads, are no longer in it.
 - **A win call as well as the email** (2026-12-18, your decision).
   Twilio rings the number given at the start, from the service worker
-  directly, with the Twilio key in `config.js`. The number is asked in
-  the start window and in a third prompt; it is optional, and a blank
-  number means no call. A number given while `config.js` has no Twilio
+  directly, with the Twilio key in `config.js`. The number is in the
+  start file; it is optional, and a blank or missing number means no
+  call. A number given while `config.js` has no Twilio
   key refuses the start.
   A session
   that ends without tickets sends nothing: the ended ring and the red
@@ -836,20 +835,26 @@ The design rests on these decisions:
   decision), so that you can click **Join waiting Room** and leave the
   rest to the extension. A click on the toolbar icon while the tab is
   on any page of `hd-queue.eticketing.co.uk`, before or after your
-  click there, opens the start window: game number, prefilled from the
-  waiting room address's `t` parameter (the address the site returns
-  you to, such as `.../EDP/Event/Index/3984?position=1`) and empty when
-  it has none; ticket count, 2 by default; email address, the
-  default from `config.js`; and the number to call, the default from
-  `config.js`, blank for no call. Cancel starts nothing. OK starts the
+  click there, opens the start window, as on the ticket page. Cancel
+  starts nothing. OK starts the
   session in the return: the **CLICK** badge and the waiting room
   monitor show, without a ring, since you are at the screen. The first run
   starts on the game's ticket page, with the banner "Started from the
   waiting room."; it is not counted as a re-entry. In the waiting
-  room's pages only the monitor and the waiting room clicker run; no prompt opens
-  there, because a prompt would stop the page's own scripts. A click
+  room's pages only the monitor and the waiting room clicker run; no
+  prompt opens there, because a prompt would stop the page's own
+  scripts. A click
   on the icon while such a
   session waits ends it, as for any waiting session.
+- **Every session starts from a start file** (2026-12-19, your
+  decision). The start window asks only for the start file, which
+  holds the game, the ticket count, the email address, and the number
+  to call, so nothing is typed at the start. Until 2026-12-19 the
+  ticket page asked in three prompts in the page, with the game read
+  from its address, and the start window in the waiting room had four
+  fields, prefilled from the waiting room's address and `config.js`.
+  The file is picked, not named by its path, because Chrome does not
+  let an extension open a file on your machine by its path.
 - **The extension clicks nothing on the ticketing site** (2026-12-16,
   your decision). Every step there is one of the site's own requests
   or Chrome loading an address in the tab, as the table above lists;
@@ -861,7 +866,7 @@ The design rests on these decisions:
   2026-12-17 it raised a desktop notice that a run was already active.
 - **Every script goes through one gate** (2026-12-16). Every script the
   extension runs in a page of the ticketing site (the page steps, the
-  banner, the red banner of a stop, the prompts) goes through one
+  banner, the red banner of a stop) goes through one
   function, `injectIntoTicketSite` in `tab.js`. It runs a script only
   in one document, named by its id, of `www.eticketing.co.uk`, and
   never in the waiting room or on any other site (R7). The waiting
@@ -934,7 +939,7 @@ fails, the toggle is switched off, or the site moves the tab.
 ```mermaid
 %%{init: {"flowchart": {"rankSpacing": 34, "nodeSpacing": 34, "padding": 14, "subGraphTitleMargin": {"top": 2, "bottom": 6}}} }%%
 flowchart LR
-  ICON[Toolbar icon]:::edge --> ASK[Prompts]:::worker --> SEARCH
+  ICON[Toolbar icon]:::edge --> ASK[Start file]:::worker --> SEARCH
 
   subgraph LOOP[search loop]
     SEARCH[Search]:::page -->|no tickets| PAUSE[Pause]:::worker
@@ -965,7 +970,7 @@ flowchart LR
   SEARCH -.->|toggle off| STOP[Loud stop]:::worker
 
   click ICON callback "You click the extension's icon on the ticket page; this starts a session and its first run"
-  click ASK callback "The service worker asks for the ticket count, 1 or 2, the email address, and the number to call, and keeps them for the session"
+  click ASK callback "You pick the start file in the start window; it holds the game, the ticket count, 1 or 2, the email address, and the number to call, kept for the session"
   click SEARCH callback "One check: a search of the ticket exchange for the wanted quantity; when it lists tickets, the lock, basket, and count follow in the same call into the page"
   click PAUSE callback "A timed wait in the service worker of 13 seconds from the answer"
   click REST callback "After the first and the second failed check of a run, of any kind: 60 seconds from the answer or the give-up"
@@ -979,8 +984,8 @@ flowchart LR
   click ADD callback "Asks the site to put the locked seats in the basket at the adult price, in the same call"
   click CONFIRM callback "Reads the basket count, in the same call, and compares it with the count at the start of the run"
   click TELL callback "The session ends; green banner, win ring, desktop notice, email, win call, and the basket page opens"
-  click APP callback "A Google Apps Script deployment in your Google account that emails the address from the prompts"
-  click TWILIO callback "Twilio, which rings the number from the prompts or the start window when you gave one"
+  click APP callback "A Google Apps Script deployment in your Google account that emails the address in the start file"
+  click TWILIO callback "Twilio, which rings the number in the start file when it has one"
   click STOP callback "Red banner with the reason and the ended ring; also when a lock or basket request fails"
 
   classDef edge fill:#e2e8f0,stroke:#475569,color:#111;
@@ -1129,12 +1134,13 @@ Live sessions follow these rules:
 | `flow.js` | Service worker | The story of a session, top to bottom: the settings, the run's loop of check and pause, the failure rule, the return, the bot check wait, and the endings. Read this file first |
 | `page_steps.js` | Page steps | The steps loaded into the ticket page: the site's requests (search, lock, basket, basket count, basket timer, release of a lock), the reading of the page, the move to the basket page and the background read of it, the banner with its Stop button, and the time limit of a step |
 | `tab.js` | Service worker | Following the tab: Chrome's `webNavigation` events, the waits on the tab's pages, the timed waits of a run, the one gate every script in a page of the ticketing site goes through, the waiting room's own gate for the monitor and the clicker, the start of each, the calls of the page steps and their race against the tab, the red banner of a stop, and the addresses of the pages of a return |
-| `background.js` | Service worker | The plumbing: the toolbar icon's event, the prompts, opening the start window and checking its answer again, the desktop notice of a win, the rings, the email request, the call request, the keep-awake, the note of a running session in storage, and the report of a lost session |
+| `background.js` | Service worker | The plumbing: the toolbar icon's event, opening the start window and checking its answer again, the desktop notice of a win, the rings, the email request, the call request, the keep-awake, the note of a running session in storage, and the report of a lost session |
 | `ring.html`, `ring.js` | Service worker | The offscreen document that plays a ring, and the notes of the two rings |
 | `waiting_room_monitor.js` | Waiting room | The display-only waiting room monitor, one of the two functions the extension runs in the waiting room |
 | `waiting_room_clicker.js` | Waiting room | The waiting room clicker, the other function the extension runs in the waiting room: it clicks **Join waiting Room** and **Yes, I'm here** and reports each click to the service worker |
-| `start.html`, `start.js` | Start window | The window that asks for the game, the ticket count, the email address, and the number to call when you start in the waiting room, and checks them |
-| `config.js` | Service worker | The email web app's address, the shared secret, the default address of the email prompt, the Twilio key and number, and the default number to call. Git ignores this file |
+| `start.html`, `start.js` | Start window | The window that asks for the start file, reads the game, the ticket count, the email address, and the number to call from it, and checks them |
+| `start_file.example.txt` | Start file | The shape of a start file |
+| `config.js` | Service worker | The email web app's address, the shared secret, and the Twilio key and number. Git ignores this file |
 | `config.example.js` | Service worker | The shape of `config.js`, without values |
 | `football_v2.png` | Toolbar icon | The icon image, also shown on the desktop notice |
 | `email_web_app/Code.gs` | Email web app | The code deployed in Google Apps Script |
@@ -1147,33 +1153,28 @@ The repository has no build step. On a new machine, copy
 `config.js` the service worker does not load. Load the folder in
 Chrome as an unpacked extension, and reload it there after every
 change to the code. Open the ticket page for the game, sign in, and
-click the toolbar icon; or click it in the waiting room and fill in the
-start window.
+click the toolbar icon, or click it in the waiting room; then pick the
+start file in the start window. Copy `start_file.example.txt` to make
+one for each person and game.
 
-### Prompts <a id="appendix-prompts"></a>
+### Start file <a id="appendix-start-file"></a>
 
-| Prompt | Prefilled answer | Accepted answer | Otherwise |
-|---|---|---|---|
-| How many tickets | `2` | `1` or `2` | An alert, and the run ends |
-| Email address | The default address set in `config.js` | Any text containing `@` | An alert, and the run ends |
-| Number to call | The default number set in `config.js`, often blank | Blank for no call, or `+` and 8 to 15 digits; spaces, dashes and brackets are dropped | An alert, and the run ends |
+One `name: value` line for each value; the names may be in any case
+and any order. Blank lines and lines starting with `#` are passed over.
 
-Cancelling any prompt ends the run without an alert. A number given
-while `config.js` has no Twilio key ends the start with the reason on
-the page.
+| Line | Accepted value | Otherwise |
+|---|---|---|
+| `game:` | A whole number above 0: the number at the end of the game's ticket page address | The window says what to fix |
+| `tickets:` | `1` or `2` | The same |
+| `email:` | An address of the form `name@domain.tld` | The same |
+| `phone:` | Blank or missing for no call, or `+` and 8 to 15 digits; spaces, dashes and brackets are dropped | The same; a number without a Twilio key in `config.js` is refused by the service worker |
 
-The start window, in the waiting room:
-
-| Field | Prefilled answer | Accepted answer | Otherwise |
-|---|---|---|---|
-| Game number | The event number in the waiting room address's `t` parameter; empty when there is none | A whole number above 0 | The window says what to fix and stays open |
-| Tickets | `2` | `1` or `2` | The same |
-| Email address | The default address set in `config.js` | An address of the form `name@domain.tld` | The same |
-| Number to call | The default number set in `config.js`, often blank | Blank for no call, or `+` and 8 to 15 digits | The same; a number without a Twilio key in `config.js` is refused by the service worker |
-
-Cancel closes the window and starts nothing. When the service worker
-refuses the start, for example because the tab has left the waiting
-room, the window shows the reason and stays open.
+Any other line, or a name given twice, is refused the same way. Once
+the file is picked, the window shows its values, and OK starts the
+session. Cancel closes the window and starts nothing. When the service
+worker refuses the start, because the tab is on another game's ticket
+page or has left the ticketing site, the window shows the reason and
+stays open.
 
 ### Settings <a id="appendix-settings"></a>
 
@@ -1384,7 +1385,7 @@ app's `/exec` address:
 | Field | Value |
 |---|---|
 | `secret` | The shared secret |
-| `to` | The address from the prompts |
+| `to` | The address in the start file |
 | `subject` | `Arsenal tickets in basket`, followed by the signed-in user |
 | `body` | The win message, then the address of the basket page |
 
@@ -1403,7 +1404,7 @@ signed in with the restricted API key's SID and secret, with a form body:
 
 | Field | Value |
 |---|---|
-| `To` | The number from the prompts or the start window |
+| `To` | The number in the start file |
 | `From` | The Twilio number set in `config.js` |
 | `Url` | Twilio's "play audio" test, `https://webhooks.twilio.com/v1/Voice/Template/voice_play_audio`, while the account is a trial |
 | `Twiml` | In place of `Url` once the account is paid: `<Response><Say loop="3">` and the win message |

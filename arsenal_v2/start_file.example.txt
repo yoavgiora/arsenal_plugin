@@ -1,0 +1,9 @@
+# A start file: pick it in the start window when you click the toolbar icon.
+# One "name: value" per line; lines starting with # are passed over.
+# game: the number at the end of the game's ticket page address.
+# tickets: 1 or 2.
+# phone: the number called on a win, with its country code; blank for no call.
+game: 3984
+tickets: 2
+email: you@example.com
+phone: +447700900123

@@ -7,12 +7,12 @@
 // (the send...Request steps), or Chrome loading an address in the tab. In the
 // waiting room it clicks three buttons, "Join waiting Room", "Yes, I'm here"
 // and "Yes, please" (2026-12-16 and 2026-12-18, your decisions). Every other click is yours: the toolbar icon,
-// the two prompts, Stop, and a captcha.
+// the start file in the start window, Stop, and a captcha.
 //
 // The mechanics live elsewhere:
 //   page_steps.js  the steps run inside the ticket page: requests and banner
 //   tab.js         where the tab is, waiting on its pages, running page steps
-//   background.js  prompts, rings, the win notice, email, the call, keep-awake, storage
+//   background.js  the start window, rings, the win notice, email, the call, keep-awake, storage
 // The words used here (session, run, check, pause, rest, failed check, return, ...) are
 // defined in docs/TICKET_EXTENSION.md.
 
@@ -41,44 +41,40 @@ async function toolbarClicked(tabId) {
     return;
   }
   const page = await tabFrame(tabId);
-  if (page && hostOf(page.url) === WAITING_ROOM_HOST) {
-    // You are in the waiting room, before or after your click on "Join
-    // waiting Room". Nothing may be shown in that page (R7), so the game,
-    // ticket count, email, and phone are asked in a window of the extension; its OK
-    // calls startFromWaitingRoom.
-    await openStartWindow(tabId, page);
-    return;
-  }
-  if (!page || hostOf(page.url) !== TICKET_HOST) {
+  const host = page && hostOf(page.url);
+  if (host !== TICKET_HOST && host !== WAITING_ROOM_HOST) {
     console.log(`Arsenal extension: tab ${tabId} is not on the ticketing site; the click is ignored.`);
     return;
   }
-
-  const ticketCount = await askTicketCount(tabId, page); // prompt: 1 or 2
-  if (!ticketCount) return;
-  const email = await askEmail(tabId, page);             // prompt: the email address
-  if (!email) return;
-  const answer = await askPhone(tabId, page);            // prompt: the number to call, or blank
-  if (!answer) return;
-  checkCallSetUp(answer.phone);
-
-  // The game is read from the page's address now and kept for the whole
-  // session, so a return always goes back to this game. The session runs on
-  // after this click's event has been handled.
-  void runSessionToTheEnd(newSession(tabId, page, ticketCount, email, answer.phone));
+  // The game, ticket count, email, and phone come from the start file, picked
+  // in a window of the extension, never in the site's page (R7) (2026-12-19,
+  // your decision); its OK calls startFromFile.
+  await openStartWindow(tabId);
 }
 
-// The start window's OK, for a tab in the waiting room: a session that begins
-// with the return, waiting for your click, and starts its first run when the
-// return brings the game's ticket page (2026-12-16). Throws, with the reason
-// the window shows, when the session cannot start.
-async function startFromWaitingRoom(tabId, { eventId, ticketCount, email, phone }) {
+// The start window's OK, with the start file's game, ticket count, email, and
+// phone. On the game's ticket page the first run starts at once. In the
+// waiting room the session begins with the return, waiting for your click,
+// and starts its first run when the return brings the game's ticket page
+// (2026-12-16). Throws, with the reason the window shows, when the session
+// cannot start.
+async function startFromFile(tabId, { eventId, ticketCount, email, phone }) {
   if (sessions.has(tabId)) {
     throw new Error("A session is already active in this tab.");
   }
   const page = await tabFrame(tabId);
-  if (!page || hostOf(page.url) !== WAITING_ROOM_HOST) {
-    throw new Error("The tab is no longer in the waiting room. Open the game's ticket page and click the icon there.");
+  const host = page && hostOf(page.url);
+  if (host === TICKET_HOST) {
+    if (eventIdOf(page.url) !== eventId) {
+      throw new Error(`The file is for game ${eventId}, but the tab is not on that game's ticket page. Open ${ticketPageUrl(eventId)} and start again.`);
+    }
+    // The game is kept for the whole session, so a return always goes back
+    // to it. The session runs on after this answer has been sent.
+    void runSessionToTheEnd(newSession(tabId, page, ticketCount, email, phone, eventId));
+    return;
+  }
+  if (host !== WAITING_ROOM_HOST) {
+    throw new Error("The tab is no longer on the game's ticket page or in the waiting room.");
   }
   const session = newSession(tabId, page, ticketCount, email, phone, eventId);
   session.startsInWaitingRoom = true;
@@ -661,10 +657,10 @@ async function endWithoutTickets(session, error) {
 
 // ================================================================== small parts
 
-// A session holds the prompts' answers, the game, and the monitor's totals.
-// The game is the ticket page's, or the one you entered in the start window.
+// A session holds the start file's game, ticket count, email, and phone, and
+// the monitor's totals.
 // `phone` is null when you gave no number to call.
-function newSession(tabId, page, ticketCount, email, phone, eventId = eventIdOf(page.url)) {
+function newSession(tabId, page, ticketCount, email, phone, eventId) {
   return {
     tabId,
     ticketCount,
