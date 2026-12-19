@@ -434,7 +434,7 @@ fails, the banner says so, and the basket is unaffected.
 
 | Part of a run | Calls | Grows with |
 |---|---|---|
-| Start | 1 basket count; the event config is the page's own answer, caught, and a page without one is reloaded once; and 1 start email at the session's first run | Nothing, fixed |
+| Start | 1 basket count; at the session's first run only, the event config, the page's own answer, caught, with a page without one reloaded once, and 1 start email | Nothing, fixed |
 | Search loop | 1 search for each check, and 1 skipped email for each new block and price band skipped; one check for each pause plus answer time, about 135 in a 30-minute entry | Time spent with no tickets listed |
 | Taking tickets | 1 lock for each area tried, 1 basket request, 1 basket count, 1 basket timer, 1 load of the basket page in the background | The number of areas someone else took first |
 | End with tickets | 1 email request and, with a number, 1 call request, each sent again up to twice when it fails in transit | Nothing, fixed |
@@ -472,10 +472,10 @@ site answers the one before it.
    starts when the return brings the game's ticket page.
 2. **Search.** The service worker loads the page steps into the ticket
    page, shows the banner, and verifies the exchange toggle: when the
-   toggle is off, the run ends at once and tells you to turn it on. It
-   reads the event's config, for the names and prices of the price
-   bands, and the basket count; at the session's first run it sends
-   the start email. Then it sends one check: a search of the ticket
+   toggle is off, the run ends at once and tells you to turn it on. At
+   the session's first run it reads the event's config, for the names
+   and prices of the blocks and price bands, keeps it for every later
+   run, and sends the start email. Every run reads the basket count. Then it sends one check: a search of the ticket
    exchange for the wanted quantity, and for seats together when the
    quantity is two.
 3. **Pause.** When the answer is empty, the service worker waits the
@@ -806,9 +806,12 @@ The design rests on these decisions:
   in the page's own script world. It listens to the page's
   XMLHttpRequest for the config answer, which reaches the site
   unchanged, and writes a copy into a hidden JSON element. It sends,
-  clicks and shows nothing, and does nothing more without a session. A
-  run reads the copy, waiting up to 20 seconds for the page's own
-  answer when the run starts while the page loads. A page that loaded
+  clicks and shows nothing, and does nothing more without a session.
+  The session's first run reads the copy, waiting up to 20 seconds for
+  the page's own answer when the run starts while the page loads, and
+  the session keeps it: later runs read nothing, since the config does
+  not change during a session and a read an hour in, while the page
+  went away, ended a session (2026-12-19, your decision). A page that loaded
   before the extension was installed or reloaded has no copy: the run
   reloads it once, and a second page without a copy ends the session
   with a loud stop. The risk: the site's bot protection could notice

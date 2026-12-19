@@ -222,29 +222,34 @@ async function startRun(session, documentId, howBack) {
   Object.assign(session.run, { user: page.user, game: page.game, when: page.when });
   await rememberSession(session);
   // The names of the game's blocks and price bands, for the start file's skip
-  // lines and the emails, from the page's own config answer. A page that
+  // lines and the emails, from the page's own config answer. They are read
+  // once, at the session's start, and kept for every later run: they do not
+  // change during a session, and each read waits on the page (2026-12-19,
+  // your decision, after a read an hour in ended a session). A page that
   // loaded before the extension has no copy of it: the run reloads the page
   // once to get one, and a second page without one ends the session.
-  const config = await stepOfRun(session, "readEventConfig", () =>
-    inPage(session, "readEventConfig", session.eventId, CONFIG_WAIT_MS),
-  );
-  if (config.reload) return config;
-  if (config.value.missing) {
-    if (session.reloadedForConfig) {
-      throw new LoudStop(
-        `The ticket page's config answer was not caught within ${CONFIG_WAIT_MS / 1000} seconds of a reload. ` +
-          "Reload the extension and the ticket page, and start again.",
-      );
+  if (!session.config) {
+    const config = await stepOfRun(session, "readEventConfig", () =>
+      inPage(session, "readEventConfig", session.eventId, CONFIG_WAIT_MS),
+    );
+    if (config.reload) return config;
+    if (config.value.missing) {
+      if (session.reloadedForConfig) {
+        throw new LoudStop(
+          `The ticket page's config answer was not caught within ${CONFIG_WAIT_MS / 1000} seconds of a reload. ` +
+            "Reload the extension and the ticket page, and start again.",
+        );
+      }
+      session.reloadedForConfig = true;
+      await showOnBanner(session, "Reloading the page once to read the game's blocks and prices.");
+      return { reload: true, forConfig: true };
     }
-    session.reloadedForConfig = true;
-    await showOnBanner(session, "Reloading the page once to read the game's blocks and prices.");
-    return { reload: true, forConfig: true };
+    session.config = config.value;
   }
-  session.reloadedForConfig = false;
-  session.run.blocks = config.value.blocks;
-  session.run.bands = config.value.bands;
+  session.run.blocks = session.config.blocks;
+  session.run.bands = session.config.bands;
   if (!session.startTold) {
-    await tellYouTheSearchStarted(session, config.value);
+    await tellYouTheSearchStarted(session, session.config);
   }
 
   if (howBack) {
@@ -817,8 +822,11 @@ function newSession(tabId, page, { eventId, ticketCount, email, phone, skip }) {
     skippedTold: new Set(),
     // True once the start email has gone.
     startTold: false,
-    // True from a reload for a missing config copy until a run reads one.
+    // True once a run reloaded the page for a missing config copy.
     reloadedForConfig: false,
+    // The event's config as the session's first run read it: the blocks,
+    // bands, prices and fee, kept for every later run. Null until then.
+    config: null,
     totals: newTotals(Date.now()),
     // The active run: its page, its failed checks, the basket count at its
     // start, and the signed-in user and game for the email. Null between runs.
