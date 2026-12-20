@@ -2,6 +2,10 @@
 # One "name: value" per line; lines starting with # are passed over.
 # game: the number at the end of the game's ticket page address.
 # tickets: 1 or 2.
+# start_email: the address the start email goes to; leave the line out for
+#   no start email.
+# basket_email: the address the win and "Not adding ticket to basket" emails
+#   go to.
 # phone: the number called on a win, with its country code; blank for no call.
 # skip: never put in the basket a block or price band whose name contains it,
 #   as the event names them: "Club Level" skips "42 Club Level" and every other
@@ -10,6 +14,7 @@
 #   "Not adding ticket to basket" email instead, with no call.
 game: 3984
 tickets: 2
-email: you@example.com
+start_email: friend@example.com
+basket_email: you@example.com
 phone: +447700900123
 skip: Club Level

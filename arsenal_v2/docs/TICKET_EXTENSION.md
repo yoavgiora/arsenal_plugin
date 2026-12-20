@@ -122,7 +122,9 @@ searches on.
   signed-in user, sent once per session at its first run: the game,
   its date and ground, the blocks by level with each level marked
   skipped or taken, the adult price of each price band, and the user
-  (2026-12-19).
+  (2026-12-19). It goes to the start file's `start_email:` address; with no
+  such line, no start email is sent. The other emails go to its
+  `basket_email:` address (2026-12-20).
 - **Skipped email**: the email "Not adding ticket to basket", which
   names each block skipped with its price band and price, such as "42
   Club Level, Half Way Line Seats, £382.00", once for each in a
@@ -1266,7 +1268,8 @@ and any order. Blank lines and lines starting with `#` are passed over.
 |---|---|---|
 | `game:` | A whole number above 0: the number at the end of the game's ticket page address | The window says what to fix |
 | `tickets:` | `1` or `2` | The same |
-| `email:` | An address of the form `name@domain.tld` | The same |
+| `start_email:` | Blank or missing for no start email, or an address of the form `name@domain.tld` | The same |
+| `basket_email:` | An address of the form `name@domain.tld`: the win and skipped emails go there | The same |
 | `phone:` | Blank or missing for no call, or `+` and 8 to 15 digits; spaces, dashes and brackets are dropped | The same; a number without a Twilio key in `config.js` is refused by the service worker |
 | `skip:` | Part of a block name or price band name, such as `Club Level`, `Upper Tier` or `Lower Tier`; case does not matter. Any number of lines, none for no filter | The window says what to fix when it is blank |
 

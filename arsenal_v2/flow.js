@@ -616,11 +616,17 @@ function howTabCameBack(session, outcome) {
 // and the event's config are read (2026-12-19, your decisions): the game, the
 // blocks by level with the ones skipped and taken, the price list, and the
 // signed-in user. Its subject is "Looking arsenal tickets for" and the user.
+// It goes to the start file's start_email address; with none, no start
+// email is sent. The other emails go to its basket_email.
 // It uses only what is known at load time: the config names every block with
 // its level and every price band with its price, but never which band covers
 // which block, so the two lists stand apart. A failure shows on the banner
 // and is tried again at the next run; it never stops the search.
 async function tellYouTheSearchStarted(session, { blocks, prices, fee }) {
+  if (!session.startEmail) {
+    session.startTold = true;
+    return;
+  }
   const run = session.run;
   const skipped = (name) => session.skip.some((entry) => name.toLowerCase().includes(entry.toLowerCase()));
   const mark = (name) => (skipped(name) ? "skipped" : "taken");
@@ -640,7 +646,7 @@ async function tellYouTheSearchStarted(session, { blocks, prices, fee }) {
     `The site does not say which blocks each band covers:\n` +
     prices.map(({ band, price }) => `- ${band}: ${price}${skipped(band) ? " (skipped)" : ""}`).join("\n") +
     `\n\nThe user is: ${run.user}.`;
-  const mail = await sendEmail(session.email, `Looking arsenal tickets for ${run.user}`, body);
+  const mail = await sendEmail(session.startEmail, `Looking arsenal tickets for ${run.user}`, body);
   if (!mail.ok) {
     console.error(`Arsenal extension: the start email could not be sent: ${mail.error}`);
     await showOnBanner(session, `The start email could not be sent: ${mail.error}`);
@@ -810,11 +816,13 @@ async function endWithoutTickets(session, error) {
 // A session holds the start file's game, ticket count, email, phone, and skip
 // lines, and the monitor's totals.
 // `phone` is null when you gave no number to call.
-function newSession(tabId, page, { eventId, ticketCount, email, phone, skip }) {
+function newSession(tabId, page, { eventId, ticketCount, email, startEmail, phone, skip }) {
   return {
     tabId,
     ticketCount,
     email,
+    // The address the start email goes to, or null for no start email.
+    startEmail,
     phone,
     eventId,
     // The start of each price band name never taken, as "Club Level".

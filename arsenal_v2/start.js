@@ -36,7 +36,8 @@ field("file").addEventListener("change", async () => {
   form = read;
   field("summary").textContent =
     `Game ${form.eventId}, ${form.ticketCount === 1 ? "1 ticket" : "2 tickets together"}.\n` +
-    `Emails to ${form.email}.\n` +
+    (form.startEmail ? `Start email to ${form.startEmail}.\n` : "No start email.\n") +
+    `Basket emails to ${form.email}.\n` +
     (form.phone ? `Calls ${form.phone} on a win.` : "No call on a win.") +
     (form.skip.length ? `\nSkips blocks and price bands named with: ${form.skip.join(", ")}.` : "\nSkips nothing.");
   field("ok").disabled = false;
@@ -63,11 +64,12 @@ field("form").addEventListener("submit", async (event) => {
 });
 
 // The start file's lines, "name: value", one per line, for the names game,
-// tickets, email, phone, and skip; blank lines and lines starting with # are
+// tickets, basket_email, start_email, phone, and skip; blank lines and lines starting with # are
 // passed over. Each name is given once, except skip, which may be given on
 // any number of lines, one price band name start each. Returns { eventId,
-// ticketCount, email, phone, skip } or { error }. A blank or missing phone is
-// null: no call.
+// ticketCount, email, startEmail, phone, skip } or { error }. A blank or
+// missing phone is null: no call. A blank or missing start_email is null: no
+// start email.
 function readStartFile(text) {
   const values = {};
   const skip = [];
@@ -76,8 +78,8 @@ function readStartFile(text) {
     if (line === "" || line.startsWith("#")) continue;
     const match = line.match(/^(\w+)\s*:\s*(.*)$/);
     const name = match?.[1].toLowerCase();
-    if (!match || !["game", "tickets", "email", "phone", "skip"].includes(name)) {
-      return { error: `Line ${index + 1} of the file is not "game:", "tickets:", "email:", "phone:" or "skip:" followed by its value: ${line}` };
+    if (!match || !["game", "tickets", "basket_email", "start_email", "phone", "skip"].includes(name)) {
+      return { error: `Line ${index + 1} of the file is not "game:", "tickets:", "basket_email:", "start_email:", "phone:" or "skip:" followed by its value: ${line}` };
     }
     if (name === "skip") {
       const band = match[2].trim().replace(/\s+/g, " ");
@@ -92,13 +94,13 @@ function readStartFile(text) {
     }
     values[name] = match[2].trim();
   }
-  const form = readStartForm(values.game ?? "", values.tickets ?? "", values.email ?? "", values.phone ?? "");
+  const form = readStartForm(values.game ?? "", values.tickets ?? "", values.basket_email ?? "", values.start_email ?? "", values.phone ?? "");
   return form.error ? form : { ...form, skip };
 }
 
 // The start file's single values, checked: { eventId, ticketCount, email,
-// phone } or { error }.
-function readStartForm(game, count, email, phone) {
+// startEmail, phone } or { error }.
+function readStartForm(game, count, email, startEmail, phone) {
   if (!/^\d+$/.test(game) || Number(game) <= 0) {
     return { error: 'The file needs "game:" with the game number: the number at the end of the game\'s ticket page address.' };
   }
@@ -106,11 +108,14 @@ function readStartForm(game, count, email, phone) {
     return { error: 'The file needs "tickets:" with 1 or 2.' };
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { error: 'The file needs "email:" with a valid email address.' };
+    return { error: 'The file needs "basket_email:" with a valid email address.' };
+  }
+  if (startEmail !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(startEmail)) {
+    return { error: 'The file\'s "start_email:" needs a valid email address; leave it out for no start email.' };
   }
   const phoneText = phone.replace(/[\s()-]/g, "");
   if (phoneText !== "" && !/^\+[1-9]\d{7,14}$/.test(phoneText)) {
     return { error: 'The file\'s "phone:" needs the country code, as +447700900123; leave it blank for no call.' };
   }
-  return { eventId: Number(game), ticketCount: Number(count), email, phone: phoneText || null };
+  return { eventId: Number(game), ticketCount: Number(count), email, startEmail: startEmail || null, phone: phoneText || null };
 }
