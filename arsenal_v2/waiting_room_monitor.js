@@ -26,7 +26,7 @@ function waitingRoomMonitor(totals) {
       return "Join waiting Room is showing: the extension clicks it; if it stays, click it yourself";
     }
     if (/took too long|get a new place/i.test(document.body?.innerText ?? "")) {
-      return "The captcha timed out: click Get a new place in the queue";
+      return "The captcha timed out: the extension clicks Get a new place in the queue; if it stays, click it yourself";
     }
     return "In the queue. The search resumes by itself when the site lets you in.";
   };

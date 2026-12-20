@@ -502,7 +502,8 @@ async function showWaitingRoomMonitor(session, page) {
 }
 
 // Starts the clicker in a page of the waiting room. It clicks "Join waiting
-// Room", "Yes, I'm here" and "Yes, please" whenever the page shows them, and reports each
+// Room", "Yes, I'm here", "Yes, please" and, on the challenge timeout page,
+// "Get a new place in the queue" whenever the page shows them, and reports each
 // click to the service worker. A page it cannot reach is logged and the wait
 // goes on.
 async function startWaitingRoomClicker(session, page) {

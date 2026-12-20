@@ -570,8 +570,9 @@ goes back to that game, not to whichever game the home page lists
 first. Your clicks are the toolbar icon, the start file and OK in the
 start window, Stop on the banner, and a captcha. The extension's own
 clicks are in the waiting room alone: the waiting room clicker clicks
-**Join waiting Room**, **Yes, I'm here** and **Yes, please** each time
-one appears.
+**Join waiting Room**, **Yes, I'm here**, **Yes, please** and, on the
+challenge timeout page, **Get a new place in the queue** each time one
+appears.
 Every request is
 listed in the [Appendix: requests](#appendix-requests).
 
@@ -678,7 +679,13 @@ The design rests on these decisions:
   your decision). The waiting room clicker clicks **Join waiting
   Room** on the bot check and **Yes, I'm here** on the presence check;
   since 2026-12-18, your decision, it also clicks **Yes, please** on
-  the turn prompt. The page shows each button some time after it loads, so the
+  the turn prompt. Since 2026-12-20, your decision, it also clicks
+  **Get a new place in the queue** on Queue-it's error page for a
+  challenge that took too long, the page that says "Solving challenge
+  took too long" with no captcha on it. The click goes to the end of
+  the line, as the site asks; going back to the ticket page also got
+  in, but is not the site's flow. On Queue-it's other error pages the
+  button is still yours. The page shows each button some time after it loads, so the
   clicker looks again whenever the page changes; it clicks a button
   once while it shows, and again when it shows again after hiding.
   Each click is logged in the service worker's console. It runs in
@@ -702,8 +709,9 @@ The design rests on these decisions:
   started from the start window, the service worker shows a box at the
   top of the page: "Join waiting Room is showing" while the page
   shows that button, "In the queue" after it,
-  and "The captcha timed out: click Get a new place in the queue" on
-  Queue-it's error page, with the monitor's numbers below. The box
+  and "The captcha timed out: the extension clicks Get a new place in
+  the queue; if it stays, click it yourself" on Queue-it's challenge
+  timeout page, with the monitor's numbers below. The box
   reads the page's text whenever the page changes, takes no clicks
   (`pointer-events: none`), and changes, clicks, focuses, or fills
   nothing of the page. It goes through the waiting room's own gate,
@@ -1466,6 +1474,7 @@ page's address directly, without clicking anything on the home page.
 | **Join waiting Room**, for the waiting room clicker | The button with class `botdetect-button` |
 | **Yes, I'm here**, for the waiting room clicker | The button with id `buttonConfirmVisitorPresence` |
 | **Yes, please**, for the waiting room clicker | The button with id `buttonConfirmRedirect` |
+| **Get a new place in the queue**, for the waiting room clicker | The link of class `btn` in the box with id `MainPart_divWarningBox`, only when the page's body has `data-errortype` `ChallengeSolveTimeout` |
 
 Until 2026-12-13 the page flow also took regular sale seats by
 pressing the page's controls. That path was removed with the regular

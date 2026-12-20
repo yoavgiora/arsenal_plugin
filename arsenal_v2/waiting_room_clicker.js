@@ -1,10 +1,14 @@
 // The waiting-room clicker: runs in each page of the site's waiting room
 // (hd-queue.eticketing.co.uk), through the gate injectIntoWaitingRoom in
 // tab.js (2026-12-16, your decision). For as long as the page is open it
-// clicks three of Queue-it's buttons as soon as one shows and can be clicked:
+// clicks four of Queue-it's buttons as soon as one shows and can be clicked:
 //   "Join waiting Room"  the bot check, .botdetect-button
 //   "Yes, I'm here"      the presence check, #buttonConfirmVisitorPresence
 //   "Yes, please"        the turn prompt, #buttonConfirmRedirect (2026-12-18)
+//   "Get a new place in the queue"
+//                        the error page for a challenge that took too long,
+//                        error type ChallengeSolveTimeout (2026-12-20); on
+//                        other error pages the button is left to you
 // The page shows each button some time after it loads, so the clicker looks
 // again whenever the page changes. A button is clicked once while it shows;
 // when it hides or is disabled and later shows again, it is clicked again.
@@ -22,6 +26,10 @@ function waitingRoomClicker() {
     { name: "Join waiting Room", selector: ".botdetect-button" },
     { name: "Yes, I'm here", selector: "#buttonConfirmVisitorPresence" },
     { name: "Yes, please", selector: "#buttonConfirmRedirect" },
+    {
+      name: "Get a new place in the queue",
+      selector: 'body[data-errortype="ChallengeSolveTimeout"] #MainPart_divWarningBox a.btn',
+    },
   ];
   const clickedWhileShowing = new WeakSet();
   const visible = (element) =>
