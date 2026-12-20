@@ -838,7 +838,11 @@ The design rests on these decisions:
   band's adult face value, the highest price for a band with no adult
   price, and the booking fee per ticket. The config never says which
   blocks a band covers, so the email keeps the two lists apart and
-  says so. An email that could not be sent shows on the banner and is
+  says so. A game not yet on sale to the account comes with an empty
+  price list, as game 4008 did on 2026-12-20: the email says "no
+  prices yet" in its place, and the search goes on, skipping by block
+  name alone (2026-12-20, your decision). An email that could not be
+  sent shows on the banner and is
   tried again at the next run; it never stops the search. The basket
   of 2026-12-18 held a Club Level Tier 2 seat at £47.50, the config's
   face value for that band, so the face value is taken as the price

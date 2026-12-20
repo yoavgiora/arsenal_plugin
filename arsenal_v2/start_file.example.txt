@@ -11,7 +11,8 @@
 #   as the event names them: "Club Level" skips "42 Club Level" and every other
 #   Club Level block; "Upper Tier" and "Lower Tier" work the same way. One per
 #   line, as many lines as needed. A listing only in skipped blocks sends the
-#   "Not adding ticket to basket" email instead, with no call.
+#   "Not adding ticket to basket" email instead, with no call. Every name
+#   you can skip by is listed in skip_options.txt.
 game: 3984
 tickets: 2
 start_email: friend@example.com

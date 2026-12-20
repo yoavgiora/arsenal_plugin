@@ -1,0 +1,37 @@
+# The names a start file's skip line can use, from the event's config of
+# game 4008 (2026-12-20). The Emirates blocks are the same in every game.
+#
+# A skip line skips every block whose name contains its text, upper or lower
+# case aside: "skip: Club Level" skips blocks 41 to 84. A short text catches
+# more: "Club" also skips Diamond Club and Avenell Club, and "Executive"
+# skips all three Executive areas. Never use a bare number: "1" matches
+# blocks 1, 10 to 19, 100 to 134 and more.
+#
+# One skip per line, for example:
+#   skip: Club Level
+#   skip: Upper Tier
+
+# Levels: a block's name is its number and its level, such as "42 Club Level".
+# Blocks 1 to 32, ground level.
+skip: Lower Tier
+# Blocks 41 to 84, middle level.
+skip: Club Level
+# Blocks 91 to 134, top level.
+skip: Upper Tier
+# One part of block 1, "1 Lower Tier (The Touchline)".
+skip: The Touchline
+
+# Areas with names of their own.
+skip: Diamond Club
+skip: Avenell Club
+skip: Directors Box
+skip: Executive East
+skip: Executive North
+skip: Executive South
+skip: Royal Oak
+skip: Press Box
+skip: Sensory Room
+
+# Price bands: a skip also matches a band's name, such as "Half Way Line
+# Seats", but the site lists the bands only once the game is on sale to the
+# account. The start email names them when it has them.

@@ -188,9 +188,11 @@
   //   prices  the same bands in the config's order, [{ band, price }], for
   //           the start email
   //   fee     the booking fee per ticket
-  // A band with no adult price gives its highest. An answer with no areas or
-  // no price list ends the session: without them the filter cannot tell
-  // which listings to skip.
+  // A band with no adult price gives its highest. An answer with no areas
+  // ends the session: without them the filter cannot tell which listings to
+  // skip. An empty price list does not: the site sends none for a game not
+  // on sale to the account, as for game 4008 on 2026-12-20, and the filter
+  // skips by block name alone; bands and prices are then empty.
   async function readEventConfig(eventId, limitMs) {
     const element = await caughtConfig(eventId, limitMs);
     if (!element) {
@@ -202,10 +204,10 @@
     } catch (error) {
       config = null;
     }
-    const prices = config?.Prices?.Prices;
-    if (!Array.isArray(prices) || prices.length === 0 || !Array.isArray(config.Areas) || config.Areas.length === 0) {
-      throw stopRun(`The event's config named no areas or no price bands: ${answerStart(element.textContent)}`);
+    if (!Array.isArray(config?.Areas) || config.Areas.length === 0) {
+      throw stopRun(`The event's config named no areas: ${answerStart(element.textContent)}`);
     }
+    const prices = Array.isArray(config.Prices?.Prices) ? config.Prices.Prices : [];
     const bands = {};
     const adult = new Map();
     for (const price of prices) {
@@ -221,7 +223,7 @@
       blocks: blockNames(config),
       bands,
       prices: [...adult].map(([band, { price }]) => ({ band, price })),
-      fee: prices[0].TicketFeeFormatted ?? "",
+      fee: prices[0]?.TicketFeeFormatted ?? "",
     };
   }
 

@@ -620,7 +620,9 @@ function howTabCameBack(session, outcome) {
 // email is sent. The other emails go to its basket_email.
 // It uses only what is known at load time: the config names every block with
 // its level and every price band with its price, but never which band covers
-// which block, so the two lists stand apart. A failure shows on the banner
+// which block, so the two lists stand apart. A game not on sale to the
+// account comes with no price list, and the email says no prices yet in its
+// place (2026-12-20, your decision). A failure shows on the banner
 // and is tried again at the next run; it never stops the search.
 async function tellYouTheSearchStarted(session, { blocks, prices, fee }) {
   if (!session.startEmail) {
@@ -642,9 +644,11 @@ async function tellYouTheSearchStarted(session, { blocks, prices, fee }) {
     levels.map(({ level, numbers }) => `- ${level}, blocks ${ranges(numbers)}: ${mark(level)}`).join("\n") +
     (namedOf("skipped").length ? `\n- Other areas skipped: ${namedOf("skipped").join(", ")}` : "") +
     (namedOf("taken").length ? `\n- Other areas taken: ${namedOf("taken").join(", ")}` : "") +
-    `\n\nPrice bands, adult face value${fee ? `, plus a ${fee} booking fee per ticket` : ""}. ` +
-    `The site does not say which blocks each band covers:\n` +
-    prices.map(({ band, price }) => `- ${band}: ${price}${skipped(band) ? " (skipped)" : ""}`).join("\n") +
+    (prices.length
+      ? `\n\nPrice bands, adult face value${fee ? `, plus a ${fee} booking fee per ticket` : ""}. ` +
+        `The site does not say which blocks each band covers:\n` +
+        prices.map(({ band, price }) => `- ${band}: ${price}${skipped(band) ? " (skipped)" : ""}`).join("\n")
+      : `\n\nPrice bands: no prices yet. The site sends them only once the game is on sale to this account.`) +
     `\n\nThe user is: ${run.user}.`;
   const mail = await sendEmail(session.startEmail, `Looking arsenal tickets for ${run.user}`, body);
   if (!mail.ok) {
