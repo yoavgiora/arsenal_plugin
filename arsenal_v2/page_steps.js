@@ -372,7 +372,9 @@
   // the config's terms. A band is skipped when its block's name or its own
   // name contains a `skip` entry, case aside, so that "Club Level" skips "42
   // Club Level" in every game (2026-12-19, your decision). An area the config
-  // does not name is skipped too, since its level cannot be told.
+  // does not name is kept and may be taken: with no block name there is nothing
+  // to test against the skip list, and the run would rather take an
+  // unclassified seat than miss it (2026-12-23, your decision).
   function filterListings(areas, blocks, bands, skip) {
     const skips = skip.map((name) => name.toLowerCase());
     const named = (name) => skips.some((entry) => name.toLowerCase().includes(entry));
@@ -380,11 +382,12 @@
     const skipped = [];
     for (const area of areas) {
       const block = blocks[String(area.AreaId)];
+      const blockName = block ?? "";
       const kept = [];
       for (const band of area.PriceBands ?? []) {
         const known = bands[String(band.PriceBandCode)];
         const bandName = known?.name ?? `price band ${band.PriceBandCode}`;
-        if (block && !named(block) && !named(bandName)) {
+        if (!named(blockName) && !named(bandName)) {
           kept.push(band);
         } else {
           skipped.push({ block: block ?? `area ${area.AreaId}, not in the event's config`, band: bandName, price: known?.price ?? "" });
