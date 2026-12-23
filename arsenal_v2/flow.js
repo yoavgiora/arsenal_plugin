@@ -791,14 +791,15 @@ async function openBasketPage(session) {
   }
 }
 
-// Every other end of a session. Stop and the toolbar icon end it quietly,
-// closing the tab ends it silently, and anything else is a loud stop: red
-// banner with the reason and the ended ring (G3, R4).
+// Every other end of a session. A Stop you pressed and the toolbar icon both
+// turn the banner red where you can see it; closing the tab ends it silently,
+// and anything else is a loud stop: red banner with the reason and the ended
+// ring (G3, R4).
 async function endWithoutTickets(session, error) {
   if (error instanceof SessionStopped) {
     console.log(`Arsenal extension: the session in tab ${session.tabId} ended: ${error.how}`);
-    if (error.how === ENDED_BY.stopButton) {
-      await showStopOnPage(session.tabId, "You stopped the run.", session.totals);
+    if (error.how === ENDED_BY.stopButton || error.how === ENDED_BY.toolbarIcon) {
+      await tellYouYouStopped(session);
     }
     return;
   }
@@ -813,6 +814,25 @@ async function endWithoutTickets(session, error) {
   }
   const ring = await playRing("ended");
   await showStopOnPage(session.tabId, reason, session.totals, ring.ok ? "" : `The ended ring could not be played: ${ring.error}`);
+}
+
+// The red "stopped" banner after you ask the run to end. A live run still
+// holds its page, so the banner goes there, the very page whose searching
+// banner you were watching, through the same channel every other banner uses.
+// A toolbar stop between runs holds no page, so it falls back to the tab's
+// top frame; so does a run page that can no longer be reached.
+async function tellYouYouStopped(session) {
+  if (session.run) {
+    try {
+      await showOnBanner(session, "The run stopped. You stopped the run.", "stopped");
+      return;
+    } catch (error) {
+      console.warn(
+        `Arsenal extension: the stop banner could not be shown on the run page: ${error?.message ?? error}`,
+      );
+    }
+  }
+  await showStopOnPage(session.tabId, "You stopped the run.", session.totals);
 }
 
 // ================================================================== small parts
