@@ -1,0 +1,13 @@
+{
+  "name": "arsenal-ticket-basket-v2",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Build tooling for the Arsenal Ticket Basket v2 extension: obfuscates the source into a shareable dist/ package.",
+  "scripts": {
+    "build": "node build.js",
+    "clean": "node build.js --clean"
+  },
+  "devDependencies": {
+    "javascript-obfuscator": "^4.1.1"
+  }
+}
